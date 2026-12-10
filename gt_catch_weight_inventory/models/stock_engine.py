@@ -70,6 +70,8 @@ class StockEngine(models.AbstractModel):
         line.check_access('write')
         if not self.env.su and not self.env.user.has_group('gt_catch_weight_inventory.group_cw_operator'):
             raise AccessError(_('Catch-Weight Operator access is required.'))
+        if not _MOVE_SCOPE.get():
+            raise ValidationError(_('Complete catch-weight lines through their stock move or picking; direct line execution is unsupported.'))
         move = line.move_id
         source, dest = line.location_id, line.location_dest_id
         pair = (source.usage, dest.usage)
@@ -93,6 +95,8 @@ class StockEngine(models.AbstractModel):
         pieces = line._cw_pieces()
         if not pieces:
             raise ValidationError(_('A posted catch-weight movement requires positive executed pieces.'))
+        if number(line.quantity_product_uom, zero=True) != Decimal(pieces):
+            raise ValidationError(_('Stored executed product quantity differs from the verified movement quantity.'))
         if not line.cw_measured_at or not line.cw_measured_by_id:
             raise ValidationError(_('Actual measured weight is missing.'))
         kg = self.env['gt.cw.weight']._measurement(pieces, line.cw_actual_weight, line.cw_weight_uom_id)
@@ -243,7 +247,8 @@ class StockMoveLine(models.Model):
         self.ensure_one()
         data = {key: self[key].id if self._fields[key].type == 'many2one' else self[key]
                 for key in sorted(IDENTITY - {'quant_id'})}
-        data.update(weight=str(canonical(self.cw_actual_weight_kg)), original=str(self.cw_actual_weight),
+        data.update(executed_product_quantity=str(self.quantity_product_uom),
+                    weight=str(canonical(self.cw_actual_weight_kg)), original=str(self.cw_actual_weight),
                     unit=self.cw_weight_uom_id.id, measured_by=self.cw_measured_by_id.id,
                     measured_at=str(self.cw_measured_at), note=self.cw_measurement_note or '')
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -301,6 +306,10 @@ class StockMoveLine(models.Model):
                     vals['cw_actual_weight'] = 0
             lines = super().create(vals_list)
             for line, vals in zip(lines, vals_list):
+                if line.cw_enabled and 'quantity_product_uom' in vals:
+                    raise AccessError(_('Executed product quantity is computed by the server.'))
+                if line.cw_enabled and number(line.quantity_product_uom, zero=True) != Decimal(line._cw_pieces()):
+                    raise ValidationError(_('Stored executed product quantity differs from the movement quantity.'))
                 if line.cw_enabled and 'quantity' in vals:
                     self.env['gt.cw.weight']._check_pieces(vals['quantity'])
                 if line.cw_enabled and line.state == 'done':
@@ -320,6 +329,8 @@ class StockMoveLine(models.Model):
             vals.pop('cw_actual_weight')
         if (AUDIT | DERIVED) & vals.keys():
             raise AccessError(_('Measurement audit fields are server controlled.'))
+        if 'quantity_product_uom' in vals and (self.cw_ledger_id or self.env['gt.cw.engine']._configs(self.product_id, self.company_id)):
+            raise AccessError(_('Executed product quantity is computed by the server.'))
         if 'quantity' in vals and self.env['gt.cw.engine']._configs(self.product_id, self.company_id):
             self.env['gt.cw.weight']._check_pieces(vals['quantity'])
         if 'cw_actual_weight' in vals:
