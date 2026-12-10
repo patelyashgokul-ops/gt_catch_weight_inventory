@@ -248,6 +248,20 @@ class StockMoveLine(models.Model):
                     measured_at=str(self.cw_measured_at), note=self.cw_measurement_note or '')
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
+    def _cw_verify_posting(self):
+        for line in self.filtered('cw_ledger_id'):
+            ledger = line.cw_ledger_id
+            if (ledger.event_key != 'stock.move.line:%s:completion:1' % line.id
+                    or ledger.event_fingerprint != line._cw_fingerprint()):
+                raise ValidationError(_('Repeated stock event differs from its immutable ledger.'))
+
+    def _cw_clear_measurements(self):
+        for line in self.filtered('cw_measured_at'):
+            if line.cw_ledger_id:
+                raise ValidationError(_('Posted catch-weight measurements are immutable.'))
+            super(StockMoveLine, line).write({'cw_actual_weight': 0, 'cw_actual_weight_kg': 0,
+                                            'cw_measured_by_id': False, 'cw_measured_at': False})
+
     def _cw_authorize_measurement(self):
         self.check_access('write')
         if not self.env.su and not self.env.user.has_group('gt_catch_weight_inventory.group_cw_operator'):
@@ -300,8 +314,7 @@ class StockMoveLine(models.Model):
                 changed = any((line[key].id if line._fields[key].type == 'many2one' else line[key]) != vals[key]
                               for key in IDENTITY & vals.keys())
                 if changed and line.cw_measured_at:
-                    super(StockMoveLine, line).write({'cw_actual_weight': 0, 'cw_actual_weight_kg': 0,
-                                                     'cw_measured_by_id': False, 'cw_measured_at': False})
+                    line._cw_clear_measurements()
                 if 'cw_weight_uom_id' in vals and 'cw_actual_weight' not in vals and line.cw_measured_at:
                     raise ValidationError(_('Re-enter the independent measurement when changing its original unit.'))
             result = super().write(vals)
@@ -321,9 +334,7 @@ class StockMoveLine(models.Model):
             configs = engine._configs(self.product_id, self.company_id)
             engine._lock(configs)
             posted = self.filtered('cw_ledger_id')
-            for line in posted:
-                if line.cw_ledger_id.event_key != 'stock.move.line:%s:completion:1' % line.id or line.cw_ledger_id.event_fingerprint != line._cw_fingerprint():
-                    raise ValidationError(_('Repeated stock event differs from its immutable ledger.'))
+            posted._cw_verify_posting()
             pending = self - posted
             # Standard zero lines are deleted and must never receive ledger events.
             engine._post(pending, configs)
@@ -346,6 +357,7 @@ class StockMove(models.Model):
 
     def _action_done(self, cancel_backorder=False):
         with self.env.cr.savepoint():
+            self.move_line_ids._cw_verify_posting()
             engine = self.env['gt.cw.engine']
             configs = engine._configs(self.product_id, self.company_id)
             engine._lock(configs)
@@ -375,7 +387,12 @@ class StockMove(models.Model):
                         move.company_id | self.env['res.company'].browse(vals.get('company_id', [])))):
                     if move.state == 'done' or vals.get('state') == 'done':
                         raise ValidationError(_('Completed catch-weight moves require the verified completion engine.'))
-        return super().write(vals)
+        with self.env.cr.savepoint():
+            for move in self:
+                relevant = {'product_id', 'company_id', 'location_id', 'location_dest_id', 'uom_id', 'picking_id'}
+                if any(move[key].id != vals[key] for key in relevant & vals.keys()):
+                    move.move_line_ids._cw_clear_measurements()
+            return super().write(vals)
 
 
 class StockQuant(models.Model):
@@ -442,8 +459,24 @@ class StockPicking(models.Model):
             picking.cw_total_actual_kg = float(sum((canonical(l.cw_actual_weight_kg) for l in measured), Decimal(0)))
             picking.cw_total_variance_kg = float(sum((canonical(l.cw_weight_variance_kg) for l in measured), Decimal(0)))
 
+    def write(self, vals):
+        relevant = {'company_id', 'location_id', 'location_dest_id', 'owner_id', 'picking_type_id',
+                    'return_id', 'backorder_id'}
+        with self.env.cr.savepoint():
+            for picking in self:
+                changed = any(picking[key].id != vals[key] for key in relevant & vals.keys())
+                if changed or {'move_ids', 'move_line_ids'} & vals.keys():
+                    if picking.move_line_ids.cw_ledger_id:
+                        raise ValidationError(_('Posted catch-weight picking identity is immutable.'))
+                    picking.move_line_ids._cw_clear_measurements()
+                if vals.get('state') == 'done' and self.env['gt.cw.engine']._configs(
+                        picking.move_ids.product_id, picking.company_id):
+                    raise ValidationError(_('Use catch-weight stock completion rather than writing a done state.'))
+            return super().write(vals)
+
     def button_validate(self):
         with self.env.cr.savepoint():
+            self.move_line_ids._cw_verify_posting()
             return super().button_validate()
 
     def _action_done(self):
