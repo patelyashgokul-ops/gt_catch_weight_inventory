@@ -33,7 +33,7 @@ class ProtectedWeightRecord(models.AbstractModel):
     @api.model_create_multi
     def create(self, vals_list):
         # Deliberately unconditional, including sudo; no context or RPC bypass.
-        raise AccessError(_("Weight records can only be posted by the future verified stock engine."))
+        raise AccessError(_("Weight records can only be posted by the private stock engine."))
 
     def write(self, vals):
         raise AccessError(_("Direct weight record modification is forbidden."))
@@ -53,7 +53,7 @@ class ProtectedWeightRecord(models.AbstractModel):
 
 class CatchWeightBalance(models.Model):
     _name = 'gt.cw.balance'
-    _description = 'Catch-Weight Balance (Read Only Foundation)'
+    _description = 'Catch-Weight Balance (Read Only)'
     _inherit = 'gt.cw.protected'
     _rec_name = 'product_id'
 
@@ -98,7 +98,7 @@ class CatchWeightBalance(models.Model):
 
 class CatchWeightLedger(models.Model):
     _name = 'gt.cw.ledger'
-    _description = 'Catch-Weight Transaction Ledger (Read Only Foundation)'
+    _description = 'Catch-Weight Transaction Ledger (Append Only)'
     _inherit = 'gt.cw.protected'
     _rec_name = 'transaction_uid'
     _order = 'transaction_date desc, id desc'

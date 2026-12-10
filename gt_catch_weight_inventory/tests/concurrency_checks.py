@@ -37,6 +37,11 @@ def movement(local, product, pieces, weight, delivery=False):
     move._action_confirm(merge=False)
     move.quantity = pieces
     move.picked = True
+    if len(move.move_line_ids) > 1:
+        move.move_line_ids.unlink()
+        local['stock.move.line'].create({'move_id': move.id, 'picking_id': picking.id,
+            'product_id': product.id, 'uom_id': move.uom_id.id, 'quantity': pieces,
+            'location_id': source.id, 'location_dest_id': dest.id, 'picked': True})
     assert len(move.move_line_ids) == 1
     move.move_line_ids.write({'cw_actual_weight': weight})
     return picking, internal

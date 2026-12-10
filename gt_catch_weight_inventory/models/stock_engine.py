@@ -299,6 +299,8 @@ class StockMoveLine(models.Model):
                     vals['cw_actual_weight'] = 0
             lines = super().create(vals_list)
             for line, vals in zip(lines, vals_list):
+                if line.cw_enabled and 'quantity' in vals:
+                    self.env['gt.cw.weight']._check_pieces(vals['quantity'])
                 if line.cw_enabled and line.state == 'done':
                     raise ValidationError(_('Direct completed catch-weight line creation is unsupported.'))
                 if vals.get('cw_actual_weight'):

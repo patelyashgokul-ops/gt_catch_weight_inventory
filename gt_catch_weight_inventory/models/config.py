@@ -70,7 +70,7 @@ class CatchWeightConfig(models.Model):
         self._authorize(self.company_id.ids + ([vals['company_id']] if vals.get('company_id') else []))
         self._validate_numeric_values(vals)
         if {'activation_date', 'configured_by_id'} & vals.keys() or vals.get('state') == 'active':
-            raise ValidationError(_("Operational activation and activation metadata are unavailable in Phase 1."))
+            raise ValidationError(_("Operational activation and activation metadata are unavailable until measured openings and reconciliation are implemented."))
         if set(vals) - {'notes'}:
             for record in self:
                 if record._has_history():
@@ -107,7 +107,7 @@ class CatchWeightConfig(models.Model):
             if (record.state == 'archived') == record.active:
                 raise ValidationError(_("Archived configurations must be inactive; draft and pending configurations must remain enabled."))
             if record.state == 'active' or record.activation_date:
-                raise ValidationError(_("Operational activation is unavailable in Phase 1."))
+                raise ValidationError(_("Operational activation is unavailable until measured openings and reconciliation are implemented."))
             product = record.product_id
             if not product.is_storable or product.type != 'consu':
                 raise ValidationError(_("Catch-weight products must be inventory-tracked goods."))

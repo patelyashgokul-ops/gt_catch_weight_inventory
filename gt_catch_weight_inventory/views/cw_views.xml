@@ -1,6 +1,6 @@
 <odoo>
 <record id="view_cw_config_list" model="ir.ui.view"><field name="name">gt.cw.config.list</field>
-<field name="model">gt.cw.config</field><field name="arch" type="xml"><list ><field name="product_id"/><field name="company_id"/><field name="state"/><field name="display_weight_uom_id"/><field name="nominal_weight_per_piece"/><field name="weight_rounding"/></list></field></record>
+<field name="model">gt.cw.config</field><field name="arch" type="xml"><list><field name="product_id"/><field name="company_id"/><field name="state"/><field name="display_weight_uom_id"/><field name="nominal_weight_per_piece"/><field name="weight_rounding"/></list></field></record>
 <record id="view_cw_config_form" model="ir.ui.view"><field name="name">gt.cw.config.form</field>
 <field name="model">gt.cw.config</field><field name="arch" type="xml"><form><header>
 <button name="action_request_pending" type="object" string="Mark Pending Activation" invisible="state != 'draft'" groups="gt_catch_weight_inventory.group_cw_manager"/>
@@ -38,7 +38,7 @@ Actual weight is independently measured. Existing stock requires verified openin
 <record id="view_cw_ledger_list" model="ir.ui.view"><field name="name">gt.cw.ledger.list</field>
 <field name="model">gt.cw.ledger</field><field name="arch" type="xml"><list create="0" edit="0" delete="0"><field name="transaction_uid"/><field name="company_id"/><field name="product_id"/><field name="transaction_type"/><field name="piece_quantity"/><field name="weight_kg"/><field name="display_weight"/><field name="display_weight_uom_id"/><field name="transaction_date"/></list></field></record>
 <record id="view_cw_ledger_form" model="ir.ui.view"><field name="name">gt.cw.ledger.form</field>
-<field name="model">gt.cw.ledger</field><field name="arch" type="xml"><form create="0" edit="0" delete="0"><sheet><group><field name="transaction_uid"/><field name="company_id"/><field name="product_id"/><field name="transaction_type"/><field name="piece_quantity"/><field name="weight_kg"/><field name="display_weight"/><field name="display_weight_uom_id"/><field name="transaction_date"/><field name="event_key"/><field name="location_id"/><field name="location_dest_id"/><field name="lot_id"/><field name="package_id"/><field name="result_package_id"/><field name="move_id"/><field name="move_line_id"/><field name="picking_id"/><field name="original_measurement"/><field name="original_uom_id"/><field name="user_id"/><field name="source_reference"/><field name="reversal_of_id"/><field name="reason"/></group></sheet></form></field></record>
+<field name="model">gt.cw.ledger</field><field name="arch" type="xml"><form create="0" edit="0" delete="0"><sheet><group><field name="transaction_uid"/><field name="company_id"/><field name="product_id"/><field name="transaction_type"/><field name="piece_quantity"/><field name="weight_kg"/><field name="display_weight"/><field name="display_weight_uom_id"/><field name="transaction_date"/><field name="event_key"/><field name="location_id"/><field name="location_dest_id"/><field name="lot_id"/><field name="package_id"/><field name="result_package_id"/><field name="move_id"/><field name="move_line_id"/><field name="picking_id"/><field name="original_measurement"/><field name="original_uom_id"/><field name="user_id"/><field name="source_reference"/><field name="reversal_of_id"/><field name="reason"/><field name="measured_by_id"/><field name="measured_at"/><field name="nominal_weight_kg"/><field name="expected_weight_kg"/><field name="variance_weight_kg"/><field name="balance_id"/><field name="balance_before_kg"/><field name="balance_after_kg"/><field name="event_fingerprint"/></group></sheet></form></field></record>
 <record id="view_cw_ledger_search" model="ir.ui.view"><field name="name">gt.cw.ledger.search</field>
 <field name="model">gt.cw.ledger</field><field name="arch" type="xml"><search><field name="product_id"/><field name="company_id"/>
 <filter name="current_company" string="Current Company" domain="[('company_id', '=', (context.get('allowed_company_ids') or [False])[0])]"/>
@@ -47,8 +47,7 @@ Actual weight is independently measured. Existing stock requires verified openin
 <record id="action_cw_ledger" model="ir.actions.act_window"><field name="name">Transaction Ledger</field>
 <field name="res_model">gt.cw.ledger</field><field name="view_mode">list,form</field>
 <field name="search_view_id" ref="view_cw_ledger_search"/><field name="context">{'active_test': False}</field></record>
-<menuitem id="menu_cw_root" name="Catch-Weight" parent="stock.menu_stock_root" sequence="60"
-groups="group_cw_operator,group_cw_supervisor,group_cw_manager,group_cw_auditor"/>
+<menuitem id="menu_cw_root" name="Catch-Weight" parent="stock.menu_stock_root" sequence="60" groups="group_cw_operator,group_cw_supervisor,group_cw_manager,group_cw_auditor"/>
 <menuitem id="menu_cw_config" name="Product Configuration" parent="menu_cw_root" action="action_cw_config" sequence="1"/>
 <menuitem id="menu_cw_balance" name="Stock Balances" parent="menu_cw_root" action="action_cw_balance" sequence="2"/>
 <menuitem id="menu_cw_ledger" name="Transaction Ledger" parent="menu_cw_root" action="action_cw_ledger" sequence="3"/>
