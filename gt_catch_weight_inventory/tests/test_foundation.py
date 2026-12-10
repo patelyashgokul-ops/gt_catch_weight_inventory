@@ -2,6 +2,7 @@ import ast
 from pathlib import Path
 
 from lxml import etree
+from psycopg2 import IntegrityError
 
 from odoo.exceptions import AccessError, ValidationError
 from odoo.tests import tagged
@@ -31,7 +32,7 @@ class TestFoundation(CatchWeightCase):
     def test_p1_t03_duplicate(self):
         record = self.configs.create(self.config_values())
         record.write({'active': False})
-        with self.assertRaises(ValidationError), self.cr.savepoint():
+        with self.assertRaises(IntegrityError), self.cr.savepoint():
             self.configs.create(self.config_values())
 
     def test_p1_t04_primary_uom(self):
@@ -163,7 +164,7 @@ class TestFoundation(CatchWeightCase):
         package = self.env['stock.package'].create({'name': 'CW-Package'})
         for lot_id, package_id in ((False, False), (lot.id, False), (False, package.id), (lot.id, package.id)):
             self.seed_balance(lot_id=lot_id, package_id=package_id)
-            with self.assertRaises(ValidationError), self.cr.savepoint():
+            with self.assertRaises(IntegrityError), self.cr.savepoint():
                 self.seed_balance(lot_id=lot_id, package_id=package_id)
         self.cr.execute("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'gt_cw_balance_identity_unique'")
         self.assertIn('NULLS NOT DISTINCT', self.cr.fetchone()[0])
