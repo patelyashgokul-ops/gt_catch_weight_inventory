@@ -164,6 +164,34 @@ class TestAdvancedStock(CatchWeightCase):
         self.assert_stock(warehouse_b.lot_stock_id, 10, 99)
         self.assert_stock(self.target, 0, 0)
 
+    def test_p3_verified_standard_warehouse_routes(self):
+        self.warehouse.write({'reception_steps': 'two_steps', 'delivery_steps': 'pick_pack_ship'})
+        p, receipt, line = self.complete(10, 99, dest=self.warehouse.wh_input_stock_loc_id)
+        next_move = receipt.move_dest_ids.filtered(lambda m: m.state not in ('done', 'cancel'))
+        self.assertEqual(len(next_move), 1)
+        self.assertEqual(next_move.location_id, self.warehouse.wh_input_stock_loc_id)
+        self.assertEqual(next_move.location_dest_id, self.location)
+        self.assertFalse(next_move.move_line_ids.cw_measured_at)
+        next_move.quantity = 10
+        next_move.picked = True
+        with self.assertRaises(ValidationError):
+            next_move._action_done()
+        next_move.move_line_ids.write({'cw_actual_weight': 99})
+        next_move._action_done()
+        self.assert_stock(self.location, 10, 99)
+        p, packing, line = self.complete(10, 99, source=self.location, dest=self.warehouse.wh_pack_stock_loc_id)
+        output = packing.move_dest_ids.filtered(lambda m: m.state not in ('done', 'cancel'))
+        self.assertEqual(len(output), 1)
+        self.assertEqual(output.location_dest_id, self.warehouse.wh_output_stock_loc_id)
+        self.assertFalse(output.move_line_ids.cw_measured_at)
+        output.quantity = 10
+        output.picked = True
+        output.move_line_ids.write({'cw_actual_weight': 99})
+        output._action_done()
+        self.assert_stock(self.warehouse.wh_output_stock_loc_id, 10, 99)
+        self.complete(10, 99, source=self.warehouse.wh_output_stock_loc_id, dest=self.customer)
+        self.assert_stock(self.warehouse.wh_output_stock_loc_id, 0, 0)
+
     def test_p3_t09_t13_lot_identity_and_creation(self):
         a, b = self.lot('LOT-A'), self.lot('LOT-B')
         self.complete(50, 492.3, product=self.lot_product, lot=a)

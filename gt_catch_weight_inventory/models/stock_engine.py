@@ -105,8 +105,15 @@ class StockEngine(models.AbstractModel):
         rule_warehouse = move.warehouse_id or warehouse
         if not dest.warehouse_id:
             rule_warehouse = self.env['stock.warehouse']
-        if self.env['stock.rule'].sudo()._get_push_rule(move, dest, move.route_ids, rule_warehouse):
-            raise ValidationError(_('Automatic catch-weight push rules remain unsupported; measure each explicit internal leg.'))
+        routes = move.route_ids | line.result_package_id.package_type_id.route_ids
+        push = self.env['stock.rule'].sudo()._get_push_rule(move, dest, routes, rule_warehouse)
+        if push and (push.auto == 'transparent' or push.location_src_id.usage != 'internal'
+                     or push.location_dest_id.usage != 'internal'
+                     or push.location_src_id.company_id != line.company_id
+                     or push.location_dest_id.company_id != line.company_id
+                     or push.picking_type_id.code != 'internal'
+                     or (push.company_id and push.company_id != line.company_id)):
+            raise ValidationError(_('Unsupported catch-weight push rules: only separately measured company-owned internal legs are supported.'))
         internal = dest if kind in ('receipt', 'customer_return') else source
         if any(loc.company_id != line.company_id for loc in (source, dest) if loc.usage == 'internal') or any(
                 loc.company_id and loc.company_id != line.company_id for loc in (source, dest)):
@@ -649,6 +656,14 @@ class StockQuant(models.Model):
 
 class StockPicking(models.Model):
     _inherit = 'stock.picking'
+
+    def _check_move_lines_map_quant_package(self, package):
+        # The core heuristic runs again AFTER quant synchronization while move
+        # state is still assigned. Its comparison now sees remaining stock and
+        # must not reinterpret an already executed CW line as a whole package.
+        if self.move_line_ids.filtered(lambda l: l.package_id == package and l.cw_ledger_id):
+            return False
+        return super()._check_move_lines_map_quant_package(package)
 
     cw_line_count = fields.Integer(compute='_compute_cw_summary')
     cw_measured_count = fields.Integer(compute='_compute_cw_summary')

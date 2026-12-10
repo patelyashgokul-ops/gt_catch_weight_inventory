@@ -515,11 +515,11 @@ class TestStockEngine(CatchWeightCase):
         self.assertEqual(self.pieces(), 10)
         self.assert_weight(self.balance().weight_kg, 100)
 
-    def test_final_review_manual_and_transparent_push_rules_rejected(self):
+    def test_final_review_unsupported_push_rules_rejected(self):
         for auto in ('manual', 'transparent'):
             with self.cr.savepoint() as scope:
                 p, m, l = self.movement(10, 100)
-                target = self.env['stock.location'].create({'name': 'CW push target', 'usage': 'internal',
+                target = self.env['stock.location'].create({'name': 'CW push target', 'usage': 'transit' if auto == 'manual' else 'internal',
                     'company_id': self.company.id, 'location_id': self.location.id})
                 route = self.env['stock.route'].create({'name': 'CW unsupported push', 'company_id': self.company.id})
                 self.env['stock.rule'].create({'name': 'CW push rule', 'route_id': route.id,
