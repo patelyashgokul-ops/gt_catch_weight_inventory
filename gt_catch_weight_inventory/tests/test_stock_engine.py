@@ -1,0 +1,305 @@
+"""Real stock transactions; operational fixtures exist only in rolled-back tests."""
+from unittest.mock import patch
+import logging
+import time
+
+from lxml import etree
+from odoo import Command
+from odoo.exceptions import AccessError, ValidationError
+from odoo.tests import tagged
+
+from .common import CatchWeightCase
+
+_logger = logging.getLogger(__name__)
+
+
+@tagged('post_install', '-at_install', 'gt_cw_phase2')
+class TestStockEngine(CatchWeightCase):
+    def setUp(self):
+        super().setUp()
+        self.config = self.configs.create(self.config_values())
+        # No activation API in production: trusted test-only SQL fixture.
+        self.env.flush_all()
+        self.cr.execute("UPDATE gt_cw_config SET state='active' WHERE id=%s", [self.config.id])
+        self.env.invalidate_all()
+        self.supplier = self.env.ref('stock.stock_location_suppliers')
+        self.customer = self.env.ref('stock.stock_location_customers')
+
+    def movement(self, pieces=100, weight=None, delivery=False, product=None, demand=None):
+        source, dest, kind = ((self.location, self.customer, self.warehouse.out_type_id) if delivery
+                              else (self.supplier, self.location, self.warehouse.in_type_id))
+        picking = self.env['stock.picking'].create({'picking_type_id': kind.id, 'location_id': source.id,
+                    'location_dest_id': dest.id, 'company_id': self.company.id})
+        move = self.env['stock.move'].create({'product_id': (product or self.product).id,
+                'product_uom_qty': demand if demand is not None else pieces, 'uom_id': self.unit.id,
+                'location_id': source.id, 'location_dest_id': dest.id,
+                'company_id': self.company.id, 'picking_id': picking.id})
+        move._action_confirm()
+        move.quantity = pieces
+        move.picked = True
+        line = move.move_line_ids
+        self.assertEqual(len(line), 1)
+        if weight is not None:
+            line.with_user(self.operator).write({'cw_actual_weight': weight})
+        return picking, move, line
+
+    def balance(self):
+        return self.env['gt.cw.balance'].search([('product_id', '=', self.product.id), ('company_id', '=', self.company.id)])
+
+    def pieces(self):
+        return sum(self.env['stock.quant'].search([('product_id', '=', self.product.id),
+                    ('location_id', '=', self.location.id), ('owner_id', '=', False)]).mapped('quantity'))
+
+    def receive(self, pieces=100, weight=986.5):
+        p, m, l = self.movement(pieces, weight)
+        p.button_validate()
+        self.assertEqual(p.state, 'done')
+        return p, m, l
+
+    def test_p2_t01_t03_t06_t14_t16_t43_exact_scenario(self):
+        p, m, l = self.receive()
+        self.assertEqual(l.cw_measurement_state, 'posted')
+        self.assert_weight(l.cw_expected_weight_kg, 1000)
+        self.assert_weight(l.cw_weight_variance_kg, -13.5)
+        self.assert_weight(l.cw_weight_variance_percent, -1.35)
+        self.assert_weight(l.cw_average_weight_per_piece, 9.865)
+        ledger = l.cw_ledger_id
+        self.assertEqual(ledger.original_uom_id, self.kg)
+        self.assertEqual(ledger.measured_by_id, self.operator)
+        self.assertTrue(ledger.measured_at)
+        self.assertEqual(ledger.original_measurement, 986.5)
+        self.assertEqual(ledger.user_id, self.env.user)
+        p2, m2, l2 = self.movement(30, 294.7, delivery=True)
+        p2.button_validate()
+        self.assertEqual(self.pieces(), 70)
+        self.assert_weight(self.balance().weight_kg, 691.8)
+        self.assert_weight(l2.cw_ledger_id.balance_before_kg, 986.5)
+        self.assert_weight(l2.cw_ledger_id.balance_after_kg, 691.8)
+        _logger.info('P2 SCENARIO: receipt 100 PCS / 986.50 KG; delivery 30 PCS / 294.70 KG; final %s PCS / %.2f KG', self.pieces(), self.balance().weight_kg)
+
+    def test_p2_t02_t09_t13_measurement_validation(self):
+        p, m, l = self.movement()
+        self.assertEqual(l.cw_measurement_state, 'missing')
+        self.assertTrue(p.cw_measurements_incomplete)
+        with self.assertRaises(ValidationError):
+            p.button_validate()
+        self.assertEqual(self.pieces(), 0)
+        self.assertFalse(self.balance())
+        for value in (-1, 0, float('inf'), float('-inf'), float('nan'), 'NaN', False):
+            with self.assertRaises(ValidationError):
+                l.with_user(self.operator).write({'cw_actual_weight': value})
+        l.with_user(self.operator).write({'cw_actual_weight': 1000, 'cw_weight_uom_id': self.lb.id})
+        self.assert_weight(l.cw_actual_weight_kg, 453.59237)
+        self.assertEqual(l.cw_measured_by_id, self.operator)
+        self.assertFalse(p.cw_measurements_incomplete)
+        self.assert_weight(p.cw_total_actual_kg, 453.59237)
+        with self.assertRaises(AccessError):
+            l.with_user(self.operator).write({'cw_actual_weight_kg': 999})
+
+    def test_p2_t04_multiple_receipts_and_positive_variance(self):
+        self.receive(10, 101)
+        p, m, l = self.receive(5, 51)
+        self.assert_weight(self.balance().weight_kg, 152)
+        self.assertEqual(self.pieces(), 15)
+        self.assertGreater(l.cw_weight_variance_kg, 0)
+        self.assertEqual(self.env['gt.cw.ledger'].search_count([('product_id', '=', self.product.id)]), 2)
+
+    def test_p2_t07_t08_t39_t41_outbound_consistency(self):
+        self.receive()
+        for qty, weight in [(101, 900), (30, 1000), (100, 980), (30, 986.5)]:
+            p, m, l = self.movement(qty, weight, delivery=True)
+            with self.assertRaises(ValidationError):
+                m._action_done()
+            self.assertEqual(self.pieces(), 100)
+            self.assert_weight(self.balance().weight_kg, 986.5)
+            m._do_unreserve()
+            m._action_cancel()
+        # A valid standard piece quant without weight is never estimated.
+        balance = self.balance()
+        self.cr.execute('DELETE FROM gt_cw_ledger WHERE product_id=%s', [self.product.id]) if False else None
+        self.cr.execute('UPDATE gt_cw_balance SET weight_kg=0 WHERE id=%s', [balance.id])
+        self.env.invalidate_all()
+        p, m, l = self.movement(10, 100, delivery=True)
+        with self.assertRaises(ValidationError):
+            p.button_validate()
+
+    def test_p2_t17_t18_t19_measurement_invalidation(self):
+        self.config.write({'notes': 'fixture'})
+        self.cr.execute('UPDATE gt_cw_config SET tolerance_enabled=true, minimum_weight_per_piece=9, maximum_weight_per_piece=11 WHERE id=%s', [self.config.id])
+        self.env.invalidate_all()
+        p, m, l = self.movement(100, 800)
+        with self.assertRaises(ValidationError):
+            p.button_validate()
+        l.quantity = 99
+        self.assertFalse(l.cw_measured_at)
+        self.assertEqual(l.cw_actual_weight_kg, 0)
+        l.with_user(self.operator).write({'cw_actual_weight': 990})
+        alternate = self.env['stock.location'].create({'name': 'CW other shelf', 'usage': 'internal',
+                      'location_id': self.location.id, 'company_id': self.company.id})
+        l.location_dest_id = alternate
+        self.assertFalse(l.cw_measured_at)
+        self.assertEqual(l.cw_measurement_state, 'missing')
+
+    def test_p2_t20_t24_immutability_idempotency(self):
+        p, m, l = self.receive()
+        l._action_done()
+        m._action_done()
+        p.button_validate()
+        self.assertEqual(self.pieces(), 100)
+        self.assert_weight(self.balance().weight_kg, 986.5)
+        self.assertEqual(self.env['gt.cw.ledger'].search_count([('move_line_id', '=', l.id)]), 1)
+        for user in (self.operator, self.manager, self.supervisor, self.auditor):
+            with self.assertRaises((AccessError, ValidationError)):
+                l.with_user(user).write({'cw_actual_weight': 999})
+            with self.assertRaises((AccessError, ValidationError)):
+                l.cw_ledger_id.with_user(user).write({'weight_kg': 999})
+            with self.assertRaises((AccessError, ValidationError)):
+                l.cw_ledger_id.with_user(user).unlink()
+            with self.assertRaises(AccessError):
+                self.balance().with_user(user).write({'weight_kg': 999})
+        for action in (lambda: l.write({'quantity': 99}), l.unlink, l._action_reset_to_progress,
+                       lambda: m.write({'state': 'confirmed'})):
+            with self.assertRaises(ValidationError):
+                action()
+        p2, m2, l2 = self.movement(30, 294.7, delivery=True)
+        p2.button_validate()
+        l2._action_done()
+        self.assert_weight(self.balance().weight_kg, 691.8)
+        # Trusted corruption simulation: repeat processing must detect discrepancy.
+        self.cr.execute('UPDATE stock_move_line SET cw_actual_weight_kg=1 WHERE id=%s', [l2.id])
+        self.env.invalidate_all()
+        with self.assertRaises(ValidationError):
+            l2._action_done()
+
+    def test_p2_t25_t27_rollback_failures(self):
+        p, m, l = self.movement(100, 986.5)
+        engine_type = type(self.env['gt.cw.engine'])
+        with patch.object(engine_type, '_create_ledger', side_effect=RuntimeError('test-only ledger failure')):
+            with self.assertRaises(RuntimeError):
+                p.button_validate()
+        self.assertEqual(self.pieces(), 0)
+        self.assertFalse(self.balance())
+        self.assertNotEqual(p.state, 'done')
+        p.button_validate()
+        p2, m2, l2 = self.movement(30, 294.7, delivery=True)
+        # Fail AFTER standard quant synchronization, during the outer move flow.
+        move_type = type(m2)
+        with patch.object(move_type, '_check_quantity', side_effect=RuntimeError('test-only standard late failure')):
+            with self.assertRaises(RuntimeError):
+                m2._action_done()
+        self.assertEqual(self.pieces(), 100)
+        self.assert_weight(self.balance().weight_kg, 986.5)
+        self.assertFalse(l2.cw_ledger_id)
+        self.assertNotEqual(m2.state, 'done')
+        p2.button_validate()
+        self.assert_weight(self.balance().weight_kg, 691.8)
+
+    def test_p2_t32_partial_fails_closed(self):
+        p, m, l = self.movement(40, 397.2, demand=100)
+        with self.assertRaises(ValidationError):
+            m._action_done()
+        self.assertEqual(self.pieces(), 0)
+        self.assertFalse(self.balance())
+        clone = l.copy()
+        self.assertFalse(clone.cw_measured_at)
+        self.assertEqual(clone.cw_actual_weight, 0)
+
+    def test_p2_t33_t38_unsupported_routes_and_quant_edits(self):
+        p, m, l = self.movement(10, 100)
+        l.location_id = self.location
+        l.with_user(self.operator).write({'cw_actual_weight': 100})
+        with self.assertRaises(ValidationError):
+            l._action_done()
+        self.assertFalse(self.balance())
+        quant = self.env['stock.quant']
+        for context in ({}, {'skip_catch_weight': True, 'force_weight_posting': True, 'test_mode': True}):
+            with self.assertRaises(ValidationError):
+                quant.with_context(**context)._update_available_quantity(self.product, self.location, 10)
+        with self.assertRaises(ValidationError):
+            quant.create({'product_id': self.product.id, 'location_id': self.location.id, 'quantity': 10})
+        self.receive()
+        q = quant.search([('product_id', '=', self.product.id), ('location_id', '=', self.location.id)])
+        for vals in ({'quantity': 1}, {'inventory_quantity': 2}, {'package_id': False}):
+            with self.assertRaises(ValidationError):
+                q.sudo().write(vals)
+        with self.assertRaises(ValidationError):
+            self.env['stock.move.line'].create({'move_id': self.env['stock.move'].search([
+                ('product_id', '=', self.product.id), ('state', '=', 'done')], limit=1).id,
+                'quantity': 1, 'uom_id': self.unit.id, 'product_id': self.product.id,
+                'location_id': self.supplier.id, 'location_dest_id': self.location.id})
+        self.assertEqual(self.pieces(), 100)
+
+    def test_p2_t34_reservation_and_unreservation(self):
+        self.receive()
+        p, m, l = self.movement(30, delivery=True)
+        m._action_assign()
+        self.assertEqual(sum(self.env['stock.quant'].search([('product_id', '=', self.product.id),
+                         ('location_id', '=', self.location.id)]).mapped('reserved_quantity')), 30)
+        m._do_unreserve()
+        self.assertEqual(self.pieces(), 100)
+        self.assertEqual(sum(self.env['stock.quant'].search([('product_id', '=', self.product.id),
+                         ('location_id', '=', self.location.id)]).mapped('reserved_quantity')), 0)
+        self.assert_weight(self.balance().weight_kg, 986.5)
+
+    def test_p2_t35_t37_standard_pending_activation(self):
+        self.cr.execute("UPDATE gt_cw_config SET state='pending' WHERE id=%s", [self.config.id])
+        self.env.invalidate_all()
+        p, m, l = self.movement()
+        p.button_validate()
+        self.assertEqual(self.pieces(), 100)
+        self.assertFalse(self.balance())
+        with self.assertRaises(ValidationError):
+            self.config.with_context(test_mode=True, force_weight_posting=True).write({'state': 'active'})
+        p, m, l = self.movement(10, product=self.normal_product)
+        p.button_validate()
+        self.assertEqual(p.state, 'done')
+
+    def test_p2_t42_historical_snapshot(self):
+        p, m, l = self.receive()
+        self.cr.execute('UPDATE gt_cw_config SET nominal_weight_per_piece=20 WHERE id=%s', [self.config.id])
+        self.env.invalidate_all()
+        self.assertEqual(l.cw_expected_weight_kg, 1000)
+        self.assertEqual(l.cw_ledger_id.nominal_weight_kg, 10)
+        self.assertEqual(l.cw_weight_variance_kg, -13.5)
+
+    def test_p2_t31_t44_roles_and_views(self):
+        for user in (self.operator, self.supervisor, self.manager, self.auditor):
+            for suffix, kind in [('operations','list'), ('history','list'), ('form','form')]:
+                arch = self.env['stock.move.line'].with_user(user).get_view(
+                    self.env.ref('gt_catch_weight_inventory.view_cw_stock_line_' + suffix).id, kind)['arch']
+                tree = etree.fromstring(arch)
+                self.assertTrue(tree.xpath("//field[@name='cw_measurement_state']"))
+                if user != self.auditor:
+                    node = tree.xpath("//field[@name='cw_actual_weight']")[0]
+                    self.assertIn('done', node.get('readonly'))
+            arch = self.env['stock.picking'].with_user(user).get_view(
+                self.env.ref('stock.view_picking_form').id, 'form')['arch']
+            self.assertIn('cw_measurements_incomplete', arch)
+        p, m, l = self.movement()
+        with self.assertRaises(AccessError):
+            l.with_user(self.auditor).write({'cw_actual_weight': 1000})
+        with self.assertRaises(AccessError):
+            l.with_user(self.outsider).write({'cw_actual_weight': 1000})
+        with self.assertRaises(AccessError):
+            l.with_user(self.operator).write({'cw_measured_by_id': self.manager.id})
+        self.receive()
+        for model in ('gt.cw.balance', 'gt.cw.ledger'):
+            foreign = self.env[model].with_user(self.multi_manager).with_context(allowed_company_ids=self.other_company.ids)
+            self.assertFalse(foreign.search([('company_id', '=', self.company.id)]))
+
+    def test_p2_batch_performance(self):
+        start = time.perf_counter()
+        p, m, l = self.movement(1, 10)
+        for index in range(19):
+            move = self.env['stock.move'].create({'product_id': self.product.id, 'product_uom_qty': 1,
+                'uom_id': self.unit.id, 'location_id': self.supplier.id, 'location_dest_id': self.location.id,
+                'company_id': self.company.id, 'picking_id': p.id})
+            move._action_confirm(merge=False)
+            move.quantity = 1
+            move.picked = True
+            move.move_line_ids.with_user(self.operator).write({'cw_actual_weight': 10})
+        p.button_validate()
+        self.assertEqual(self.pieces(), 20)
+        self.assert_weight(self.balance().weight_kg, 200)
+        self.assertEqual(len(p.move_line_ids.cw_ledger_id), 20)
+        _logger.info('P2 PERFORMANCE: 20 independent measured lines, including fixture creation: %.3fs', time.perf_counter()-start)
