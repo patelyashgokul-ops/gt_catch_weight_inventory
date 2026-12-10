@@ -24,7 +24,8 @@ IDENTITY = {'product_id', 'quantity', 'uom_id', 'company_id', 'location_id',
 AUDIT = {'cw_actual_weight_kg', 'cw_measured_by_id', 'cw_measured_at', 'cw_ledger_id'}
 INPUT = {'cw_actual_weight', 'cw_weight_uom_id', 'cw_measurement_note'}
 DERIVED = {'cw_enabled', 'cw_measurement_state', 'cw_expected_weight_kg', 'cw_weight_variance_kg',
-           'cw_weight_variance_percent', 'cw_average_weight_per_piece'}
+           'cw_weight_variance_percent', 'cw_average_weight_per_piece', 'cw_original_move_id',
+           'cw_eligible_return_pieces', 'cw_eligible_return_weight_kg', 'cw_available_weight_kg'}
 
 
 @contextmanager
@@ -162,80 +163,137 @@ class StockEngine(models.AbstractModel):
                     event_key='stock.move.line:%s:completion:1' % line.id,
                     event_fingerprint=line._cw_fingerprint()), internal
 
+    def _return_allocation(self, line, values, returned):
+        original_move = line.move_id.origin_returned_move_id
+        if not original_move:
+            if line.cw_original_ledger_id:
+                raise ValidationError(_('Original ledger allocation is only valid for returns.'))
+            return
+        original_move.check_access('read')
+        if (original_move.state != 'done' or original_move.origin_returned_move_id
+                or original_move.company_id != line.company_id or original_move.product_id != line.product_id):
+            raise ValidationError(_('Invalid original movement or unsupported return-of-return.'))
+        expected = 'delivery' if values['transaction_type'] == 'customer_return' else 'receipt'
+        eligible = original_move.move_line_ids.cw_ledger_id.filtered(
+            lambda e: e.transaction_type == expected and e.lot_id == line.lot_id
+            and e.company_id == line.company_id and e.product_id == line.product_id)
+        if line.cw_original_ledger_id:
+            eligible &= line.cw_original_ledger_id
+        if len(eligible) != 1:
+            raise ValidationError(_('Return allocation is ambiguous or invalid; select one eligible original ledger event per line.'))
+        eligible.check_access('read')
+        external = eligible.location_dest_id if expected == 'delivery' else eligible.location_id
+        if external != (line.location_id if expected == 'delivery' else line.location_dest_id):
+            raise ValidationError(_('Return external location must match the original transaction.'))
+        old_pieces, old_kg = returned.get(eligible.id, (Decimal(0), Decimal(0)))
+        pieces = old_pieces + Decimal(values['piece_quantity'])
+        kg = canonical(old_kg + canonical(values['weight_kg']))
+        if pieces > Decimal(str(eligible.piece_quantity)):
+            raise ValidationError(_('Return quantity exceeds the original eligible pieces.'))
+        if kg > canonical(eligible.weight_kg):
+            raise ValidationError(_('Return weight exceeds the original eligible actual weight.'))
+        if (pieces == Decimal(str(eligible.piece_quantity))) != (kg == canonical(eligible.weight_kg)):
+            raise ValidationError(_('Return weight discrepancy: exhausting eligible pieces must exhaust eligible weight exactly.'))
+        returned[eligible.id] = (pieces, kg)
+        values.update(original_ledger_id=eligible.id, cumulative_returned_pieces=float(pieces),
+                      cumulative_returned_weight_kg=float(kg))
+
     def _post(self, lines, configs):
         by_key = {(c.company_id.id, c.product_id.id): c for c in configs}
         prepared = []
-        for line in lines:
+        for line in lines.exists():
             config = by_key.get((line.company_id.id, line.product_id.id))
             if config and line.quantity:
-                values, internal = self._prepare(line, config)
-                prepared.append((line, values, internal))
-        # Fetch exact-dimensional records once for the entire completion batch.
+                values, unused = self._prepare(line, config)
+                prepared.append((line, values))
+        if not prepared:
+            return
         balance_model = self.env['gt.cw.balance'].sudo()
-        common_domain = [('company_id', 'in', lines.company_id.ids), ('product_id', 'in', lines.product_id.ids),
-                         ('location_id', 'in', list({p[2].id for p in prepared})),
-                         ('lot_id', '=', False), ('package_id', '=', False)]
-        balances = balance_model.search(common_domain) if prepared else balance_model
-        balances_by_key = {(b.company_id.id, b.product_id.id, b.location_id.id): b for b in balances}
-        quants = self.env['stock.quant'].search(common_domain + [('owner_id', '=', False)]) if prepared else self.env['stock.quant']
+        domain = [('company_id', 'in', lines.company_id.ids), ('product_id', 'in', lines.product_id.ids)]
+        # Product/company anchors protect both absent identities and return eligibility.
+        balances = balance_model.search(domain)
+        def key(record):
+            return (record.company_id.id, record.product_id.id, record.location_id.id,
+                    record.lot_id.id or False, record.package_id.id or False)
+        balances_by_key = {key(b): b for b in balances}
+        quants = self.env['stock.quant'].search(domain + [('owner_id', '=', False), ('location_id.usage', '=', 'internal')])
         quants.invalidate_recordset(['quantity', 'reserved_quantity'])
-        pieces_by_key, reserved_by_key, own_by_key, batch_deltas = {}, {}, {}, {}
+        quantities, reserved, own = {}, {}, {}
         for quant in quants:
-            key = (quant.company_id.id, quant.product_id.id, quant.location_id.id)
-            pieces_by_key[key] = pieces_by_key.get(key, Decimal(0)) + Decimal(str(quant.quantity))
-            reserved_by_key[key] = reserved_by_key.get(key, Decimal(0)) + Decimal(str(quant.reserved_quantity))
+            k = key(quant)
+            quantities[k] = quantities.get(k, Decimal(0)) + Decimal(str(quant.quantity))
+            reserved[k] = reserved.get(k, Decimal(0)) + Decimal(str(quant.reserved_quantity))
         for line in lines:
             if line.state in ('assigned', 'partially_available'):
-                key = (line.company_id.id, line.product_id.id, line.location_id.id)
-                own_by_key[key] = own_by_key.get(key, Decimal(0)) + Decimal(str(line.quantity_product_uom))
-        locked = set()
-        # No partial writes until every measurement and route has been validated.
-        for line, values, internal in sorted(prepared, key=lambda p: (
-                p[1]['company_id'], p[1]['product_id'], p[2].id, p[0].id)):
-            key = (line.company_id.id, line.product_id.id, internal.id)
-            balance = balances_by_key.get(key)
-            pieces = pieces_by_key.get(key, Decimal(0))
-            if not balance:
-                if values['transaction_type'] == 'delivery':
-                    raise ValidationError(_('Outbound catch-weight balance is missing; reconcile stock first.'))
-                if pieces:
-                    raise ValidationError(_('Existing pieces require a measured opening balance before receipts.'))
-                balance = super(ProtectedWeightRecord, balance_model).create({
-                    'company_id': line.company_id.id, 'product_id': line.product_id.id,
-                    'location_id': internal.id, 'weight_kg': 0})
-                balances_by_key[key] = balance
-            if balance.id not in locked:
+                k = key(line)
+                own[k] = own.get(k, Decimal(0)) + Decimal(str(line.quantity_product_uom))
+        originals = lines.move_id.origin_returned_move_id.move_line_ids.cw_ledger_id
+        returned = {e.id: (Decimal(0), Decimal(0)) for e in originals}
+        if originals:
+            groups = self.env['gt.cw.ledger'].sudo()._read_group(
+                [('original_ledger_id', 'in', originals.ids)], ['original_ledger_id'],
+                ['piece_quantity:sum', 'weight_kg:sum'])
+            returned.update({e.id: (Decimal(str(p)), canonical(w)) for e, p, w in groups})
+        affected = set()
+        for line, values in sorted(prepared, key=lambda p: (p[1]['company_id'], p[1]['product_id'], p[0].id)):
+            self._return_allocation(line, values, returned)
+            actual, pieces = canonical(values['weight_kg']), Decimal(values['piece_quantity'])
+            changes = []
+            if line.location_id.usage == 'internal':
+                changes.append(('source', key(line), -1))
+            if line.location_dest_id.usage == 'internal':
+                changes.append(('destination', (line.company_id.id, line.product_id.id, line.location_dest_id.id,
+                                               line.lot_id.id or False, line.result_package_id.id or False), 1))
+            updates = []
+            for side, k, direction in changes:
+                balance = balances_by_key.get(k)
+                available = quantities.get(k, Decimal(0))
+                if not balance:
+                    if direction < 0:
+                        raise ValidationError(_('Outbound catch-weight balance is missing; reconcile stock first.'))
+                    if available:
+                        raise ValidationError(_('Existing pieces require a measured opening balance before receipts.'))
+                    balance = super(ProtectedWeightRecord, balance_model).create(dict(zip(
+                        ('company_id', 'product_id', 'location_id', 'lot_id', 'package_id'), k), weight_kg=0))
+                    balances_by_key[k] = balance
                 self.env.cr.execute('SELECT id FROM gt_cw_balance WHERE id=%s FOR UPDATE', [balance.id])
                 balance.invalidate_recordset()
-                locked.add(balance.id)
-            before = canonical(balance.weight_kg)
-            actual = canonical(values['weight_kg'])
-            direction = 1 if values['transaction_type'] == 'receipt' else -1
-            # Batch piece deltas are local, never a second persistent inventory.
-            key = (line.company_id.id, line.product_id.id, internal.id)
-            previous = batch_deltas.get(key, 0)
-            pieces += previous
-            if pieces < 0 or bool(pieces) != bool(before):
-                raise ValidationError(_('Existing pieces and actual weight require reconciliation.'))
-            if direction < 0:
-                if before <= 0 or pieces <= 0 or values['piece_quantity'] > pieces or actual > before:
-                    raise ValidationError(_('Insufficient pieces or actual weight for this exact stock identity.'))
-                # Do not spend another transfer's reservations. Own reservations
-                # are already part of physical stock and must not be added twice.
-                reserved_other = max(Decimal(0), reserved_by_key.get(key, 0) - own_by_key.get(key, 0))
-                if pieces - values['piece_quantity'] < reserved_other:
-                    raise ValidationError(_('Pieces are reserved for another transfer.'))
-            after = canonical(before + direction * actual)
-            remaining = pieces + direction * values['piece_quantity']
-            if after < 0 or remaining < 0 or bool(remaining) != bool(after):
-                raise ValidationError(_('Remaining pieces and measured weight are inconsistent.'))
-            values.update(balance_before_kg=float(before), balance_after_kg=float(after), balance_id=balance.id)
+                before = canonical(balance.weight_kg)
+                if direction < 0:
+                    if pieces > available or actual > before:
+                        raise ValidationError(_('Insufficient pieces or actual weight for this exact stock identity.'))
+                    other = max(Decimal(0), reserved.get(k, 0) - own.get(k, 0))
+                    if available - pieces < other:
+                        raise ValidationError(_('Pieces are reserved for another transfer.'))
+                    if line.product_id.tracking == 'serial' and actual != before:
+                        raise ValidationError(_('Serial weight discrepancy: transfer the complete serial actual weight.'))
+                after = canonical(before + direction * actual)
+                quantities[k] = available + direction * pieces
+                if after < 0 or quantities[k] < 0:
+                    raise ValidationError(_('Negative catch-weight stock is forbidden.'))
+                values.update({side + '_balance_id': balance.id, side + '_weight_before_kg': float(before),
+                               side + '_weight_after_kg': float(after)})
+                updates.append((balance, after))
+                affected.add(k)
+            if line.product_id.tracking == 'serial':
+                total = sum((q for k, q in quantities.items() if k[:2] == key(line)[:2] and k[3] == line.lot_id.id), Decimal(0))
+                if total > 1:
+                    raise ValidationError(_('Duplicate active internal serial stock is forbidden.'))
+            # Preserve the original single-sided snapshot fields for existing consumers.
+            side = 'source' if line.location_id.usage == 'internal' else 'destination'
+            values.update(balance_id=values[side + '_balance_id'],
+                          balance_before_kg=values[side + '_weight_before_kg'],
+                          balance_after_kg=values[side + '_weight_after_kg'])
             ledger = self._create_ledger(values)
-            super(ProtectedWeightRecord, balance).write({
-                'weight_kg': float(after), 'last_movement_date': ledger.transaction_date,
-                'last_ledger_id': ledger.id, 'reconciliation_status': 'matched'})
+            for balance, after in updates:
+                super(ProtectedWeightRecord, balance).write({'weight_kg': float(after),
+                    'last_movement_date': ledger.transaction_date, 'last_ledger_id': ledger.id,
+                    'reconciliation_status': 'matched'})
             super(StockMoveLine, line).write({'cw_ledger_id': ledger.id})
-            batch_deltas[key] = previous + direction * values['piece_quantity']
+        # Check the atomic final batch, not transient zero/nonzero intermediate states.
+        for k in affected:
+            if bool(quantities[k]) != bool(canonical(balances_by_key[k].weight_kg)):
+                raise ValidationError(_('Remaining pieces and measured weight are inconsistent; weight discrepancy requires correction.'))
 
     def _create_ledger(self, values):
         return super(ProtectedWeightRecord, self.env['gt.cw.ledger'].sudo()).create(values)
@@ -260,6 +318,32 @@ class StockMoveLine(models.Model):
     cw_measured_at = fields.Datetime(readonly=True, copy=False)
     cw_measurement_note = fields.Text(copy=False)
     cw_ledger_id = fields.Many2one('gt.cw.ledger', readonly=True, copy=False, ondelete='restrict')
+    cw_original_ledger_id = fields.Many2one('gt.cw.ledger', string='Original Return Event',
+        check_company=True, copy=False, ondelete='restrict',
+        domain="[('move_id', '=', cw_original_move_id), ('lot_id', '=', lot_id)]")
+    cw_original_move_id = fields.Many2one(related='move_id.origin_returned_move_id')
+    cw_eligible_return_pieces = fields.Float(compute='_compute_cw_return', digits=(24, 9))
+    cw_eligible_return_weight_kg = fields.Float(compute='_compute_cw_return', digits=(24, 9))
+    cw_available_weight_kg = fields.Float(compute='_compute_cw_available', digits=(24, 9))
+
+    @api.depends('cw_original_ledger_id', 'move_id.origin_returned_move_id', 'lot_id')
+    def _compute_cw_return(self):
+        for line in self:
+            original = line.cw_original_ledger_id
+            line.cw_eligible_return_pieces = line.cw_eligible_return_weight_kg = 0
+            if original:
+                returned = self.env['gt.cw.ledger'].search([('original_ledger_id', '=', original.id)])
+                line.cw_eligible_return_pieces = original.piece_quantity - sum(returned.mapped('piece_quantity'))
+                line.cw_eligible_return_weight_kg = original.weight_kg - sum(returned.mapped('weight_kg'))
+
+    @api.depends('company_id', 'product_id', 'location_id', 'lot_id', 'package_id')
+    def _compute_cw_available(self):
+        for line in self:
+            balance = self.env['gt.cw.balance'].search([
+                ('company_id', '=', line.company_id.id), ('product_id', '=', line.product_id.id),
+                ('location_id', '=', line.location_id.id), ('lot_id', '=', line.lot_id.id),
+                ('package_id', '=', line.package_id.id)], limit=1)
+            line.cw_available_weight_kg = balance.weight_kg
 
     @api.depends('product_id', 'company_id', 'quantity', 'uom_id', 'cw_actual_weight_kg', 'cw_measured_at',
                  'cw_ledger_id', 'product_id.cw_config_ids.nominal_weight_per_piece',
@@ -389,7 +473,13 @@ class StockMoveLine(models.Model):
             for line in self:
                 changed = any((line[key].id if line._fields[key].type == 'many2one' else line[key]) != vals[key]
                               for key in IDENTITY & vals.keys())
-                if changed and line.cw_measured_at:
+                batch = _POST_BATCH.get()
+                lot_resolution = (batch and not batch['posted'] and line in batch['lines']
+                    and set(vals) == {'lot_id'} and not line.lot_id and line.lot_name
+                    and self.env['stock.lot'].browse(vals['lot_id']).name == line.lot_name
+                    and self.env['stock.lot'].browse(vals['lot_id']).product_id == line.product_id
+                    and self.env['stock.lot'].browse(vals['lot_id']).company_id in (line.company_id, self.env['res.company']))
+                if changed and line.cw_measured_at and not lot_resolution:
                     line._cw_clear_measurements()
                 if 'cw_weight_uom_id' in vals and 'cw_actual_weight' not in vals and line.cw_measured_at:
                     raise ValidationError(_('Re-enter the independent measurement when changing its original unit.'))
@@ -412,10 +502,26 @@ class StockMoveLine(models.Model):
             posted = self.filtered('cw_ledger_id')
             posted._cw_verify_posting()
             pending = self - posted
-            # Standard zero lines are deleted and must never receive ledger events.
-            engine._post(pending, configs)
-            with completion_scope(_QUANT_SCOPE):
-                return super(StockMoveLine, pending)._action_done()
+            # Standard Odoo resolves/creates lots before its first quant sync.
+            # Post there, with final identities, before reservations or pieces change.
+            batch = {'lines': pending, 'configs': configs, 'posted': False}
+            token = _POST_BATCH.set(batch)
+            try:
+                with completion_scope(_QUANT_SCOPE):
+                    result = super(StockMoveLine, pending)._action_done()
+                active = pending.exists().filtered(lambda l: l.cw_enabled and l.quantity > 0)
+                if any(not l.cw_ledger_id for l in active):
+                    raise ValidationError(_('Catch-weight completion did not pass the verified quant synchronization boundary.'))
+                return result
+            finally:
+                _POST_BATCH.reset(token)
+
+    def _synchronize_quant(self, quantity, location, action='available', in_date=False, **quants_value):
+        batch = _POST_BATCH.get()
+        if batch and not batch['posted']:
+            self.env['gt.cw.engine']._post(batch['lines'], batch['configs'])
+            batch['posted'] = True
+        return super()._synchronize_quant(quantity, location, action=action, in_date=in_date, **quants_value)
 
     def unlink(self):
         if self.filtered('cw_ledger_id'):
@@ -431,6 +537,15 @@ class StockMoveLine(models.Model):
 class StockMove(models.Model):
     _inherit = 'stock.move'
 
+    def _action_scrap(self):
+        with self.env.cr.savepoint():
+            return super()._action_scrap()
+
+    def _action_cancel(self):
+        if self.move_line_ids.cw_ledger_id:
+            raise ValidationError(_('Posted catch-weight movements require a future compensating operation.'))
+        return super()._action_cancel()
+
     def _action_done(self, cancel_backorder=False):
         with self.env.cr.savepoint():
             self.move_line_ids._cw_verify_posting()
@@ -443,8 +558,8 @@ class StockMove(models.Model):
                     if any(line.product_id != move.product_id or line.company_id != move.company_id
                            or line.picking_id != move.picking_id for line in move.move_line_ids):
                         raise ValidationError(_('Catch-weight move lines must match the move product, company and picking.'))
-                    if move.quantity != move.product_uom_qty:
-                        raise ValidationError(_('Partial and excess catch-weight execution is deferred to Phase 3.'))
+                    if move.quantity > move.product_uom_qty:
+                        raise ValidationError(_('Excess catch-weight execution requires a separate measured movement.'))
             with completion_scope(_MOVE_SCOPE):
                 return super()._action_done(cancel_backorder=cancel_backorder)
 
@@ -458,7 +573,8 @@ class StockMove(models.Model):
 
     def write(self, vals):
         sensitive = {'state', 'product_id', 'company_id', 'location_id', 'location_dest_id', 'uom_id',
-                     'quantity', 'product_uom_qty', 'move_line_ids', 'picking_id'}
+                     'quantity', 'product_uom_qty', 'move_line_ids', 'picking_id', 'is_scrap', 'is_inventory',
+                     'origin_returned_move_id'}
         if sensitive & vals.keys() and not _MOVE_SCOPE.get():
             for move in self:
                 if (move.move_line_ids.cw_ledger_id or self.env['gt.cw.engine']._configs(
@@ -469,6 +585,7 @@ class StockMove(models.Model):
         with self.env.cr.savepoint():
             for move in self:
                 relevant = {'product_id', 'company_id', 'location_id', 'location_dest_id', 'uom_id', 'picking_id'}
+                relevant.add('origin_returned_move_id')
                 if any(move[key].id != vals[key] for key in relevant & vals.keys()):
                     move.move_line_ids._cw_clear_measurements()
             return super().write(vals)

@@ -4,3 +4,4 @@ from . import foundation
 from . import product
 
 from . import stock_engine
+from . import stock_identity
