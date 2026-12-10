@@ -397,3 +397,19 @@ class TestStockEngine(CatchWeightCase):
         quant._update_available_quantity(self.product, self.other_location, 10)
         self.assertEqual(sum(quant.search([('product_id', '=', self.product.id),
                                          ('location_id', '=', self.other_location.id)]).mapped('quantity')), 10)
+    def test_p2_whole_piece_precision_and_identity_changes(self):
+        for qty in (0.5, 1.0001):
+            p, m, l = self.movement(qty)
+            with self.assertRaises(ValidationError):
+                l.with_user(self.operator).write({'cw_actual_weight': 10})
+        p, m, l = self.movement(10, 100)
+        l.write({'quantity': 10})
+        self.assertTrue(l.cw_measured_at)
+        for field, value in [('owner_id', self.env['res.partner'].create({'name': 'Owner invalidation'}).id),
+                             ('result_package_id', self.env['stock.package'].create({'name': 'Package invalidation'}).id),
+                             ('uom_id', self.lb.id)]:
+            with self.cr.savepoint() as scope:
+                l.write({field: value})
+                self.assertFalse(l.cw_measured_at)
+                self.assertEqual(l.cw_actual_weight_kg, 0)
+                scope.rollback()
