@@ -312,3 +312,88 @@ class TestStockEngine(CatchWeightCase):
         self.assert_weight(self.balance().weight_kg, 200)
         self.assertEqual(len(p.move_line_ids.cw_ledger_id), 20)
         _logger.info('P2 PERFORMANCE: 20 independent measured lines, including fixture creation: %.3fs', time.perf_counter()-start)
+    def test_p2_t39_missing_balance(self):
+        self.cr.execute("UPDATE gt_cw_config SET state='pending' WHERE id=%s", [self.config.id])
+        self.env.invalidate_all()
+        self.env['stock.quant']._update_available_quantity(self.product, self.location, 100)
+        self.cr.execute("UPDATE gt_cw_config SET state='active' WHERE id=%s", [self.config.id])
+        self.env.invalidate_all()
+        p, m, l = self.movement(10, 100, delivery=True)
+        with self.assertRaisesRegex(ValidationError, 'balance is missing'):
+            p.button_validate()
+        self.assertEqual(self.pieces(), 100)
+        self.assertFalse(self.balance())
+
+    def test_p2_routes_dimensions_and_direct_state_guards(self):
+        for change in ('owner', 'package', 'lot', 'serial', 'scrap', 'inventory', 'return', 'transit', 'chain'):
+            with self.cr.savepoint() as scope:
+                p, m, l = self.movement(10)
+                if change == 'owner':
+                    l.owner_id = self.env['res.partner'].create({'name': 'CW Owner'})
+                elif change == 'package':
+                    l.result_package_id = self.env['stock.package'].create({'name': 'CW package'})
+                elif change in ('lot', 'serial'):
+                    self.cr.execute('UPDATE product_template SET tracking=%s WHERE id=%s', [change, self.product.product_tmpl_id.id])
+                    self.env.invalidate_all()
+                elif change == 'scrap':
+                    m.is_scrap = True
+                elif change == 'inventory':
+                    m.is_inventory = True
+                elif change == 'return':
+                    m.origin_returned_move_id = m
+                elif change == 'transit':
+                    l.location_dest_id = self.env['stock.location'].create({'name': 'CW transit', 'usage': 'transit', 'company_id': self.company.id})
+                elif change == 'chain':
+                    other = self.env['stock.move'].create({'product_id': self.product.id, 'product_uom_qty': 10,
+                        'uom_id': self.unit.id, 'location_id': self.location.id, 'location_dest_id': self.customer.id,
+                        'company_id': self.company.id})
+                    m.move_dest_ids = [Command.link(other.id)]
+                l.with_user(self.operator).write({'cw_actual_weight': 100})
+                with self.assertRaises(ValidationError):
+                    m._action_done()
+                self.assertEqual(self.pieces(), 0)
+                self.assertFalse(self.balance())
+                scope.rollback()
+        p, m, l = self.movement(10, 100)
+        with self.assertRaises(ValidationError):
+            m.with_context(skip_catch_weight=True).write({'state': 'done'})
+        self.assertFalse(l.cw_ledger_id)
+        with self.assertRaises(AccessError):
+            l.write({'cw_enabled': False})
+        for field in ('cw_expected_weight_kg', 'cw_actual_weight_kg', 'cw_measured_at', 'cw_ledger_id'):
+            with self.assertRaises(AccessError):
+                l.write({field: False})
+
+    def test_p2_multiline_invalid_atomic_and_receipt_late_failure(self):
+        p, m, l = self.movement(100, 986.5)
+        extra = self.env['stock.move'].create({'product_id': self.product.id, 'product_uom_qty': 1,
+            'uom_id': self.unit.id, 'location_id': self.supplier.id, 'location_dest_id': self.location.id,
+            'company_id': self.company.id, 'picking_id': p.id})
+        extra._action_confirm(merge=False)
+        extra.quantity = 1
+        extra.picked = True
+        with self.assertRaises(ValidationError):
+            p.button_validate()
+        self.assertEqual(self.pieces(), 0)
+        self.assertFalse(self.balance())
+        self.assertFalse(l.cw_ledger_id)
+        extra.move_line_ids.with_user(self.operator).write({'cw_actual_weight': 10})
+        with patch.object(type(m), '_check_quantity', side_effect=RuntimeError('late receipt failure')):
+            with self.assertRaises(RuntimeError):
+                p.button_validate()
+        self.assertEqual(self.pieces(), 0)
+        self.assertFalse(self.balance())
+        p.button_validate()
+        self.assertEqual(self.pieces(), 101)
+        self.assert_weight(self.balance().weight_kg, 996.5)
+
+    def test_p2_cross_company_pending_standard_stock(self):
+        # Operational state in A must not affect a pending configuration in B
+        # for the same shared product, including standard quant mutation.
+        other_config = self.env['gt.cw.config'].with_user(self.multi_manager).with_context(
+            allowed_company_ids=self.other_company.ids).create(self.config_values(company_id=self.other_company.id))
+        other_config.action_request_pending()
+        quant = self.env['stock.quant'].with_context(allowed_company_ids=self.other_company.ids)
+        quant._update_available_quantity(self.product, self.other_location, 10)
+        self.assertEqual(sum(quant.search([('product_id', '=', self.product.id),
+                                         ('location_id', '=', self.other_location.id)]).mapped('quantity')), 10)
