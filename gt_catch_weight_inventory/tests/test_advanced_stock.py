@@ -1,6 +1,8 @@
 """Phase 3 acceptance through real Odoo stock transactions."""
 import logging
 import time
+import hashlib
+import json
 from unittest.mock import patch
 
 from lxml import etree
@@ -502,6 +504,27 @@ class TestAdvancedStock(CatchWeightCase):
             p.with_user(stock_user).button_validate()
         self.assertFalse(l.cw_ledger_id)
         self.assert_stock(self.location, 0, 0)
+
+    def test_p3_phase2_historical_event_compatibility(self):
+        p, m, line = self.complete(10, 100)
+        # Reconstruct the documented Phase 2 event format independently. SQL
+        # represents an existing historical row, never a production bypass.
+        dimensions = ('company_id', 'location_dest_id', 'location_id', 'lot_id', 'lot_name',
+            'move_id', 'owner_id', 'package_id', 'picking_id', 'product_id', 'quantity',
+            'result_package_id', 'uom_id')
+        data = {name: line[name].id if line._fields[name].type == 'many2one' else line[name]
+                for name in dimensions}
+        data.update(executed_product_quantity=str(line.quantity_product_uom),
+            weight='100.000000000', original=str(line.cw_actual_weight), unit=line.cw_weight_uom_id.id,
+            measured_by=line.cw_measured_by_id.id, measured_at=str(line.cw_measured_at), note='')
+        legacy_hash = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        self.env.flush_all()
+        self.cr.execute('UPDATE gt_cw_ledger SET event_fingerprint=%s WHERE id=%s', [legacy_hash, line.cw_ledger_id.id])
+        self.env.invalidate_all()
+        m._action_done()
+        self.assertEqual(line.cw_ledger_id.event_fingerprint, legacy_hash)
+        self.assert_stock(self.location, 10, 100)
+        self.assertEqual(self.env['gt.cw.ledger'].search_count([('move_line_id', '=', line.id)]), 1)
 
     def test_p3_transfer_performance_multiple_products_lots_packages(self):
         picking = self.env['stock.picking']
