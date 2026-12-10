@@ -315,6 +315,19 @@ class StockEngine(models.AbstractModel):
         for k in affected:
             if bool(quantities[k]) != bool(canonical(balances_by_key[k].weight_kg)):
                 raise ValidationError(_('Remaining pieces and measured weight are inconsistent; weight discrepancy requires correction.'))
+        return {k: quantities[k] for k in affected}
+
+    def _verify_quantities(self, expected):
+        if not expected:
+            return
+        groups = self.env['stock.quant']._read_group([
+            ('company_id', 'in', list({k[0] for k in expected})),
+            ('product_id', 'in', list({k[1] for k in expected})),
+            ('location_id', 'in', list({k[2] for k in expected})), ('owner_id', '=', False)],
+            ['company_id', 'product_id', 'location_id', 'lot_id', 'package_id'], ['quantity:sum'])
+        actual = {tuple(r.id or False for r in row[:5]): Decimal(str(row[5])) for row in groups}
+        if any(actual.get(k, Decimal(0)) != qty for k, qty in expected.items()):
+            raise ValidationError(_('Standard stock completion differs from the measured stock identities; the transaction was rolled back.'))
 
     def _create_ledger(self, values):
         return super(ProtectedWeightRecord, self.env['gt.cw.ledger'].sudo()).create(values)
@@ -548,6 +561,8 @@ class StockMoveLine(models.Model):
                 active = pending.exists().filtered(lambda l: l.cw_enabled and l.quantity > 0)
                 if any(not l.cw_ledger_id for l in active):
                     raise ValidationError(_('Catch-weight completion did not pass the verified quant synchronization boundary.'))
+                engine._verify_quantities(batch.get('expected'))
+                active._cw_verify_posting()
                 return result
             finally:
                 _POST_BATCH.reset(token)
@@ -555,7 +570,7 @@ class StockMoveLine(models.Model):
     def _synchronize_quant(self, quantity, location, action='available', in_date=False, **quants_value):
         batch = _POST_BATCH.get()
         if batch and not batch['posted'] and not _LOT_ASSIGNMENT.get():
-            self.env['gt.cw.engine']._post(batch['lines'], batch['configs'])
+            batch['expected'] = self.env['gt.cw.engine']._post(batch['lines'], batch['configs'])
             batch['posted'] = True
         return super()._synchronize_quant(quantity, location, action=action, in_date=in_date, **quants_value)
 
