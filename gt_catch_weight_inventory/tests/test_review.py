@@ -30,5 +30,8 @@ class TestReview(CatchWeightCase):
             view = self.env.ref('gt_catch_weight_inventory.view_cw_' + model + '_search')
             arch = etree.fromstring(self.env['gt.cw.' + model].get_view(view.id, 'search')['arch'])
             expression = arch.xpath("//filter[@name='current_company']")[0].get('domain')
-            domain = safe_eval(expression, {'context': {}})
-            self.env['gt.cw.' + model].search(domain)
+            for context in ({}, {'allowed_company_ids': []}, {'allowed_company_ids': (self.company | self.other_company).ids}):
+                domain = safe_eval(expression, {'context': context})
+                self.env['gt.cw.' + model].search(domain)
+                expected = self.company.id if context.get('allowed_company_ids') else False
+                self.assertEqual(domain, [('company_id', '=', expected)])
