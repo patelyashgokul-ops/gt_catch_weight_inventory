@@ -201,6 +201,8 @@ class StockEngine(models.AbstractModel):
         if len(eligible) != 1:
             raise ValidationError(_('Return allocation is ambiguous or invalid; select one eligible original ledger event per line.'))
         eligible.check_access('read')
+        if line.picking_id.partner_id != original_move.picking_id.partner_id:
+            raise ValidationError(_('Return customer/vendor must match the original completed transaction.'))
         external = eligible.location_dest_id if expected == 'delivery' else eligible.location_id
         if external != (line.location_id if expected == 'delivery' else line.location_dest_id):
             raise ValidationError(_('Return external location must match the original transaction.'))
@@ -717,7 +719,7 @@ class StockPicking(models.Model):
             picking.cw_total_variance_kg = float(sum((canonical(l.cw_weight_variance_kg) for l in measured), Decimal(0)))
 
     def write(self, vals):
-        relevant = {'company_id', 'location_id', 'location_dest_id', 'owner_id', 'picking_type_id',
+        relevant = {'company_id', 'location_id', 'location_dest_id', 'owner_id', 'partner_id', 'picking_type_id',
                     'return_id', 'backorder_id'}
         with self.env.cr.savepoint():
             for picking in self:

@@ -526,6 +526,25 @@ class TestAdvancedStock(CatchWeightCase):
         self.assert_stock(self.location, 10, 100)
         self.assertEqual(self.env['gt.cw.ledger'].search_count([('move_line_id', '=', line.id)]), 1)
 
+    def test_p3_original_return_partner_is_immutable(self):
+        vendor = self.env['res.partner'].create({'name': 'Original CW Vendor'})
+        unrelated = self.env['res.partner'].create({'name': 'Unrelated CW Vendor'})
+        p, receipt, line = self.operation(10, 100)
+        p.partner_id = vendor
+        line.write({'cw_actual_weight': 100})
+        receipt._action_done()
+        with self.assertRaises(ValidationError):
+            p.partner_id = unrelated
+        returned, move, measured = self.operation(1, 10, source=self.location, dest=self.supplier, original=receipt)
+        returned.partner_id = unrelated
+        measured.write({'cw_actual_weight': 10})
+        with self.assertRaisesRegex(ValidationError, 'customer/vendor'):
+            move._action_done()
+        returned.partner_id = vendor
+        measured.write({'cw_actual_weight': 10})
+        move._action_done()
+        self.assert_stock(self.location, 9, 90)
+
     def test_p3_transfer_performance_multiple_products_lots_packages(self):
         picking = self.env['stock.picking']
         for i in range(4):
