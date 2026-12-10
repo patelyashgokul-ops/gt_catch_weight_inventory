@@ -285,6 +285,12 @@ class StockMoveLine(models.Model):
             for vals in vals_list:
                 if (AUDIT | DERIVED) & vals.keys():
                     raise AccessError(_('Measurement audit fields are server controlled.'))
+                if 'quantity' in vals:
+                    move = self.env['stock.move'].browse(vals.get('move_id'))
+                    product = self.env['product.product'].browse(vals.get('product_id')) or move.product_id
+                    company = move.company_id or self.env['res.company'].browse(vals.get('company_id')) or self.env.company
+                    if self.env['gt.cw.engine']._configs(product, company):
+                        self.env['gt.cw.weight']._check_pieces(vals['quantity'])
                 if 'cw_actual_weight' in vals:
                     number(vals['cw_actual_weight'])
                 # Explicit values defeat RPC context default injection.
@@ -300,8 +306,18 @@ class StockMoveLine(models.Model):
             return lines
 
     def write(self, vals):
+        vals = dict(vals)
+        # The identity onchange clears the editable Float to zero. Treat that
+        # paired value as invalidation, never as a new zero-weight measurement.
+        if ('cw_actual_weight' in vals and vals['cw_actual_weight'] in (0, False)
+                and IDENTITY & vals.keys() and any(
+                    (line[key].id if line._fields[key].type == 'many2one' else line[key]) != vals[key]
+                    for line in self for key in IDENTITY & vals.keys())):
+            vals.pop('cw_actual_weight')
         if (AUDIT | DERIVED) & vals.keys():
             raise AccessError(_('Measurement audit fields are server controlled.'))
+        if 'quantity' in vals and self.env['gt.cw.engine']._configs(self.product_id, self.company_id):
+            self.env['gt.cw.weight']._check_pieces(vals['quantity'])
         if 'cw_actual_weight' in vals:
             number(vals['cw_actual_weight'])
         with self.env.cr.savepoint():

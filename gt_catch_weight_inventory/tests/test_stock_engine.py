@@ -399,9 +399,9 @@ class TestStockEngine(CatchWeightCase):
                                          ('location_id', '=', self.other_location.id)]).mapped('quantity')), 10)
     def test_p2_whole_piece_precision_and_identity_changes(self):
         for qty in (0.5, 1.0001):
-            p, m, l = self.movement(qty)
+            p, m, l = self.movement(1)
             with self.assertRaises(ValidationError):
-                l.with_user(self.operator).write({'cw_actual_weight': 10})
+                l.with_user(self.operator).write({'quantity': qty, 'cw_actual_weight': 10})
         p, m, l = self.movement(10, 100)
         l.write({'quantity': 10})
         self.assertTrue(l.cw_measured_at)
@@ -413,3 +413,17 @@ class TestStockEngine(CatchWeightCase):
                 self.assertFalse(l.cw_measured_at)
                 self.assertEqual(l.cw_actual_weight_kg, 0)
                 scope.rollback()
+
+    def test_p2_parent_identity_and_onchange_invalidation(self):
+        p, m, l = self.movement(10, 100)
+        target = self.env['stock.location'].create({'name': 'CW new bin', 'usage': 'internal',
+                     'company_id': self.company.id, 'location_id': self.location.id})
+        m.location_dest_id = target
+        self.assertFalse(l.cw_measured_at)
+        l.with_user(self.operator).write({'cw_actual_weight': 100})
+        p.location_dest_id = target
+        self.assertFalse(l.cw_measured_at)
+        l.with_user(self.operator).write({'cw_actual_weight': 100})
+        l.write({'quantity': 9, 'cw_actual_weight': 0})
+        self.assertFalse(l.cw_measured_at)
+        self.assertEqual(l.cw_measurement_state, 'missing')
