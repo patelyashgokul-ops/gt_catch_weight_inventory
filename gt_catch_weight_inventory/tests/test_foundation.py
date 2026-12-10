@@ -3,7 +3,6 @@ from pathlib import Path
 
 from lxml import etree
 
-from odoo import Command
 from odoo.exceptions import AccessError, ValidationError
 from odoo.tests import tagged
 from odoo.tools import mute_logger
@@ -42,7 +41,7 @@ class TestFoundation(CatchWeightCase):
             self.configs.create(self.config_values(product_id=product.id))
         for invalid in ({'is_storable': False}, {'type': 'service'}):
             with self.assertRaises(ValidationError), self.cr.savepoint():
-                product = self.make_product('Invalid', **({'is_storable': False} if 'is_storable' in invalid else {})) if 'type' not in invalid else self.env['product.product'].create({'name': 'Service', 'type': 'service'})
+                product = self.make_product('Invalid', **invalid)
                 self.configs.create(self.config_values(product_id=product.id))
         with self.assertRaises(ValidationError):
             self.weights._check_pieces(1.5)
@@ -221,6 +220,15 @@ class TestFoundation(CatchWeightCase):
                 self.assertIn('action_cw_configurations', arch)
         record = self.seed_balance()
         self.assertEqual(record.with_user(self.auditor).piece_quantity, 0)
+        self.assert_weight(record.with_user(self.auditor).display_weight, 10)
+        config = self.configs.create(self.config_values(display_weight_uom_id=self.lb.id, weight_rounding=.01))
+        record.invalidate_recordset(['display_weight', 'display_weight_uom_id'])
+        self.assert_weight(record.with_user(self.auditor).display_weight, 22.05)
+        self.assertEqual(record.with_user(self.auditor).display_weight_uom_id, self.lb)
+        for user in (self.operator, self.manager, self.supervisor, self.auditor):
+            visible = self.env['ir.ui.menu'].with_user(user)._visible_menu_ids()
+            for suffix in ('root', 'config', 'balance', 'ledger'):
+                self.assertIn(self.env.ref('gt_catch_weight_inventory.menu_cw_' + suffix).id, visible)
         self.assertTrue(self.env.ref('gt_catch_weight_inventory.menu_cw_root').parent_id == self.env.ref('stock.menu_stock_root'))
 
     def test_p1_t24_update_contract(self):

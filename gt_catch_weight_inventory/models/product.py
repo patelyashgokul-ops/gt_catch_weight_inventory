@@ -1,4 +1,4 @@
-from odoo import _, fields, models
+from odoo import _, models
 from odoo.exceptions import ValidationError
 
 
@@ -23,7 +23,12 @@ class ProductTemplate(models.Model):
             for template in self:
                 changed = any((template[key].id if key in ('uom_id', 'company_id') else template[key]) != vals[key]
                               for key in protected & vals.keys())
-                if changed and configs.search_count([('product_id.product_tmpl_id', '=', template.id)], limit=1):
+                domain = [('product_id.product_tmpl_id', '=', template.id)]
+                established = configs.search_count(domain, limit=1)
+                if changed and not established:
+                    established = any(self.env[name].sudo().search_count(domain, limit=1)
+                                      for name in ('gt.cw.balance', 'gt.cw.ledger'))
+                if changed and established:
                     raise ValidationError(_("Remove unused catch-weight configuration before changing inventory UoM, tracking, company or product type. History must be preserved."))
         return super().write(vals)
 

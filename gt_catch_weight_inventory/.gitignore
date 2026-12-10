@@ -1,0 +1,4 @@
+__pycache__/
+*.py[cod]
+.test/odoo-data/
+.test/odoo-test.conf

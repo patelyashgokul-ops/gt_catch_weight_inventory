@@ -15,6 +15,16 @@ class ProtectedWeightRecord(models.AbstractModel):
     product_id = fields.Many2one('product.product', required=True, check_company=True, index=True, ondelete='restrict')
     lot_id = fields.Many2one('stock.lot', check_company=True, ondelete='restrict', index=True)
     weight_kg = fields.Float('Actual Weight (KG)', required=True, digits=(24, 9))
+    display_weight = fields.Float('Actual Display Weight', compute='_compute_display_weight', compute_sudo=False, digits=(24, 9))
+    display_weight_uom_id = fields.Many2one('uom.uom', compute='_compute_display_weight', compute_sudo=False)
+
+    def _compute_display_weight(self):
+        for record in self:
+            config = self.env['gt.cw.config'].with_context(active_test=False).search([
+                ('company_id', '=', record.company_id.id), ('product_id', '=', record.product_id.id)], limit=1)
+            unit = config.display_weight_uom_id or self.env.ref('uom.product_uom_kgm')
+            record.display_weight_uom_id = unit
+            record.display_weight = self.env['gt.cw.weight']._from_kg(record.weight_kg, unit, config.weight_rounding or None)
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -71,6 +81,8 @@ class CatchWeightBalance(models.Model):
         for record in self:
             if record.location_id.company_id != record.company_id or record.location_id.usage != 'internal':
                 raise ValidationError(_("Weight balances require a company-specific internal location."))
+            if record.package_id.owner_id:
+                raise ValidationError(_("Third-party owned packages are outside catch-weight scope."))
 
 
 class CatchWeightLedger(models.Model):
@@ -111,4 +123,6 @@ class CatchWeightLedger(models.Model):
         for record in self:
             self.env['gt.cw.weight']._check_pieces(record.piece_quantity)
             number(record.original_measurement)
-            self.env['gt.cw.weight']._unit_factor(record.original_uom_id)
+            canonical = self.env['gt.cw.weight']._to_kg(record.original_measurement, record.original_uom_id)
+            if abs(canonical - record.weight_kg) > 0.0000000005:
+                raise ValidationError(_("Canonical KG must match the original measured weight and unit."))

@@ -1,0 +1,20 @@
+id,name,model_id,group_id/id,operation,domain
+access_cw_config_operator,cw.config.operator,gt.cw.config,group_cw_operator,r,
+access_cw_balance_operator,cw.balance.operator,gt.cw.balance,group_cw_operator,r,
+access_cw_ledger_operator,cw.ledger.operator,gt.cw.ledger,group_cw_operator,r,
+access_cw_config_supervisor,cw.config.supervisor,gt.cw.config,group_cw_supervisor,r,
+access_cw_balance_supervisor,cw.balance.supervisor,gt.cw.balance,group_cw_supervisor,r,
+access_cw_ledger_supervisor,cw.ledger.supervisor,gt.cw.ledger,group_cw_supervisor,r,
+access_cw_config_manager,cw.config.manager,gt.cw.config,group_cw_manager,crud,
+access_cw_balance_manager,cw.balance.manager,gt.cw.balance,group_cw_manager,r,
+access_cw_ledger_manager,cw.ledger.manager,gt.cw.ledger,group_cw_manager,r,
+access_cw_config_auditor,cw.config.auditor,gt.cw.config,group_cw_auditor,r,
+access_cw_balance_auditor,cw.balance.auditor,gt.cw.balance,group_cw_auditor,r,
+access_cw_ledger_auditor,cw.ledger.auditor,gt.cw.ledger,group_cw_auditor,r,
+rule_cw_config_company,Catch-Weight config: authorized companies,gt.cw.config,,crud,"[('company_id', 'in', company_ids)]"
+rule_cw_balance_company,Catch-Weight balance: authorized companies,gt.cw.balance,,crud,"[('company_id', 'in', company_ids)]"
+rule_cw_ledger_company,Catch-Weight ledger: authorized companies,gt.cw.ledger,,crud,"[('company_id', 'in', company_ids)]"
+access_cw_audit_stock_quant,cw.audit.stock.quant,stock.quant,group_cw_auditor,r,
+access_cw_audit_stock_location,cw.audit.stock.location,stock.location,group_cw_auditor,r,
+access_cw_audit_stock_lot,cw.audit.stock.lot,stock.lot,group_cw_auditor,r,
+access_cw_audit_stock_package,cw.audit.stock.package,stock.package,group_cw_auditor,r,
