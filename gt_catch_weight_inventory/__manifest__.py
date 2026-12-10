@@ -9,10 +9,11 @@
     'price': 199.0,
     'currency': 'USD',
     'summary': 'Measured receipt and delivery engine; production activation disabled',
-    'description': '''Phase 2 development engine for independently measured catch weights.
-Configure piece-based stock products and kilogram/pound display preferences.
-Operational activation, weight posting, reservations by weight, invoicing by
-weight, valuation changes and opening balances are not available in this phase.''',
+    'description': '''Phase 2 transactional engine for independently measured
+receipt and delivery weights, immutable history and protected canonical balances.
+Production activation remains disabled pending measured opening balances,
+reconciliation and exception workflows. Advanced stock routes are unsupported.
+Standard Odoo remains authoritative for pieces, reservations and valuation.''',
     'depends': ['stock', 'mail'],
     'data': ['security/cw_security.xml', 'security/ir.access.csv',
              'views/cw_views.xml', 'views/product_views.xml', 'views/stock_views.xml'],

@@ -90,7 +90,7 @@ class StockEngine(models.AbstractModel):
             raise ValidationError(_('Catch-weight locations must belong to the movement company.'))
         if line.uom_id != line.product_id.uom_id:
             raise ValidationError(_('Phase 2 execution requires the product inventory Units UoM.'))
-        pieces = self.env['gt.cw.weight']._check_pieces(line.quantity_product_uom)
+        pieces = line._cw_pieces()
         if not pieces:
             raise ValidationError(_('A posted catch-weight movement requires positive executed pieces.'))
         if not line.cw_measured_at or not line.cw_measured_by_id:
@@ -123,20 +123,31 @@ class StockEngine(models.AbstractModel):
             if config and line.quantity:
                 values, internal = self._prepare(line, config)
                 prepared.append((line, values, internal))
-        batch_deltas = []
+        # Fetch exact-dimensional records once for the entire completion batch.
+        balance_model = self.env['gt.cw.balance'].sudo()
+        common_domain = [('company_id', 'in', lines.company_id.ids), ('product_id', 'in', lines.product_id.ids),
+                         ('location_id', 'in', list({p[2].id for p in prepared})),
+                         ('lot_id', '=', False), ('package_id', '=', False)]
+        balances = balance_model.search(common_domain) if prepared else balance_model
+        balances_by_key = {(b.company_id.id, b.product_id.id, b.location_id.id): b for b in balances}
+        quants = self.env['stock.quant'].search(common_domain + [('owner_id', '=', False)]) if prepared else self.env['stock.quant']
+        quants.invalidate_recordset(['quantity', 'reserved_quantity'])
+        pieces_by_key, reserved_by_key, own_by_key, batch_deltas = {}, {}, {}, {}
+        for quant in quants:
+            key = (quant.company_id.id, quant.product_id.id, quant.location_id.id)
+            pieces_by_key[key] = pieces_by_key.get(key, Decimal(0)) + Decimal(str(quant.quantity))
+            reserved_by_key[key] = reserved_by_key.get(key, Decimal(0)) + Decimal(str(quant.reserved_quantity))
+        for line in lines:
+            if line.state in ('assigned', 'partially_available'):
+                key = (line.company_id.id, line.product_id.id, line.location_id.id)
+                own_by_key[key] = own_by_key.get(key, Decimal(0)) + Decimal(str(line.quantity_product_uom))
+        locked = set()
         # No partial writes until every measurement and route has been validated.
         for line, values, internal in sorted(prepared, key=lambda p: (
                 p[1]['company_id'], p[1]['product_id'], p[2].id, p[0].id)):
-            balance_model = self.env['gt.cw.balance'].sudo()
-            domain = [('company_id', '=', line.company_id.id), ('product_id', '=', line.product_id.id),
-                      ('location_id', '=', internal.id), ('lot_id', '=', False), ('package_id', '=', False)]
-            balance = balance_model.search(domain)
-            quants = self.env['stock.quant'].search([
-                ('company_id', '=', line.company_id.id), ('product_id', '=', line.product_id.id),
-                ('location_id', '=', internal.id), ('lot_id', '=', False), ('package_id', '=', False),
-                ('owner_id', '=', False)])
-            quants.invalidate_recordset(['quantity', 'reserved_quantity'])
-            pieces = sum(Decimal(str(q.quantity)) for q in quants)
+            key = (line.company_id.id, line.product_id.id, internal.id)
+            balance = balances_by_key.get(key)
+            pieces = pieces_by_key.get(key, Decimal(0))
             if not balance:
                 if values['transaction_type'] == 'delivery':
                     raise ValidationError(_('Outbound catch-weight balance is missing; reconcile stock first.'))
@@ -145,14 +156,17 @@ class StockEngine(models.AbstractModel):
                 balance = super(ProtectedWeightRecord, balance_model).create({
                     'company_id': line.company_id.id, 'product_id': line.product_id.id,
                     'location_id': internal.id, 'weight_kg': 0})
-            self.env.cr.execute('SELECT id FROM gt_cw_balance WHERE id=%s FOR UPDATE', [balance.id])
-            balance.invalidate_recordset()
+                balances_by_key[key] = balance
+            if balance.id not in locked:
+                self.env.cr.execute('SELECT id FROM gt_cw_balance WHERE id=%s FOR UPDATE', [balance.id])
+                balance.invalidate_recordset()
+                locked.add(balance.id)
             before = canonical(balance.weight_kg)
             actual = canonical(values['weight_kg'])
             direction = 1 if values['transaction_type'] == 'receipt' else -1
             # Batch piece deltas are local, never a second persistent inventory.
             key = (line.company_id.id, line.product_id.id, internal.id)
-            previous = sum(d for k, d in batch_deltas if k == key)
+            previous = batch_deltas.get(key, 0)
             pieces += previous
             if pieces < 0 or bool(pieces) != bool(before):
                 raise ValidationError(_('Existing pieces and actual weight require reconciliation.'))
@@ -161,10 +175,7 @@ class StockEngine(models.AbstractModel):
                     raise ValidationError(_('Insufficient pieces or actual weight for this exact stock identity.'))
                 # Do not spend another transfer's reservations. Own reservations
                 # are already part of physical stock and must not be added twice.
-                own = sum(Decimal(str(l.quantity_product_uom)) for l in lines
-                          if l.location_id == internal and l.product_id == line.product_id
-                          and l.company_id == line.company_id and l.state in ('assigned', 'partially_available'))
-                reserved_other = max(Decimal(0), sum(Decimal(str(q.reserved_quantity)) for q in quants) - own)
+                reserved_other = max(Decimal(0), reserved_by_key.get(key, 0) - own_by_key.get(key, 0))
                 if pieces - values['piece_quantity'] < reserved_other:
                     raise ValidationError(_('Pieces are reserved for another transfer.'))
             after = canonical(before + direction * actual)
@@ -177,7 +188,7 @@ class StockEngine(models.AbstractModel):
                 'weight_kg': float(after), 'last_movement_date': ledger.transaction_date,
                 'last_ledger_id': ledger.id, 'reconciliation_status': 'matched'})
             super(StockMoveLine, line).write({'cw_ledger_id': ledger.id})
-            batch_deltas.append((key, direction * values['piece_quantity']))
+            batch_deltas[key] = previous + direction * values['piece_quantity']
 
     def _create_ledger(self, values):
         return super(ProtectedWeightRecord, self.env['gt.cw.ledger'].sudo()).create(values)
@@ -223,6 +234,11 @@ class StockMoveLine(models.Model):
             line.cw_weight_variance_percent = variance / expected * 100 if expected and line.cw_measured_at else 0
             line.cw_average_weight_per_piece = line.cw_actual_weight_kg / line.quantity_product_uom if line.quantity_product_uom else 0
 
+    def _cw_pieces(self):
+        self.ensure_one()
+        raw = self.uom_id._compute_quantity(self.quantity, self.product_id.uom_id, round=False)
+        return self.env['gt.cw.weight']._check_pieces(raw)
+
     def _cw_fingerprint(self):
         self.ensure_one()
         data = {key: self[key].id if self._fields[key].type == 'many2one' else self[key]
@@ -245,7 +261,7 @@ class StockMoveLine(models.Model):
             if not line.cw_enabled or line.state in ('done', 'cancel'):
                 raise ValidationError(_('Measurement requires a draft operational catch-weight line.'))
             unit = self.env['uom.uom'].browse(values.get('cw_weight_uom_id', line.cw_weight_uom_id.id))
-            kg = self.env['gt.cw.weight']._measurement(line.quantity_product_uom, values['cw_actual_weight'], unit)
+            kg = self.env['gt.cw.weight']._measurement(line._cw_pieces(), line.cw_actual_weight, unit)
             super(StockMoveLine, line).write({'cw_actual_weight_kg': kg,
                 'cw_measured_by_id': self.env.uid, 'cw_measured_at': fields.Datetime.now()})
 
@@ -381,7 +397,7 @@ class StockQuant(models.Model):
 
     def write(self, vals):
         if {'quantity', 'product_id', 'location_id', 'lot_id', 'package_id', 'owner_id',
-            'inventory_quantity', 'inventory_quantity_auto_apply'} & vals.keys():
+            'inventory_quantity', 'inventory_quantity_auto_apply', 'company_id'} & vals.keys():
             for quant in self:
                 companies = quant.company_id | self.env['stock.location'].browse(vals.get('location_id', [])).company_id
                 quant._cw_guard(quant.product_id | self.env['product.product'].browse(vals.get('product_id', [])),
