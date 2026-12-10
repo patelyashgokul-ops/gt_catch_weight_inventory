@@ -4,7 +4,7 @@ Fixtures commit solely to let independent PostgreSQL transactions observe them.
 Every serialization retry starts a new transaction and ORM environment.
 """
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import patch
 from pathlib import Path
 import json
@@ -92,12 +92,15 @@ for case in ('lot_deliveries', 'package_transfers', 'receipt_delivery', 'destina
         cr.execute('UPDATE stock_quant SET reserved_quantity=0 WHERE product_id=%s', [product_id])
         cr.commit()
     barrier = Barrier(2)
+    release_posting = Event()
     engine_type = type(env['gt.cw.engine'])
     create = engine_type._create_ledger
 
     def delayed_create(self, values):
         if values['product_id'] == product_id:
-            time.sleep(.3)
+            # Hold the actual engine lock until the observer has seen the other
+            # PostgreSQL backend waiting. This avoids scheduler-sensitive sleeps.
+            assert release_posting.wait(timeout=45), 'Observer did not release the posting lock'
         return create(self, values)
 
     def worker(move_id):
@@ -130,6 +133,8 @@ for case in ('lot_deliveries', 'package_transfers', 'receipt_delivery', 'destina
             with registry.cursor() as observer:
                 observer.execute("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='cw_phase3_concurrency' AND cardinality(pg_blocking_pids(pid)) > 0")
                 blocked |= observer.fetchone()[0] > 0
+                if blocked:
+                    release_posting.set()
             assert time.perf_counter() - started < 60
             time.sleep(.02)
         outcomes = [f.result() for f in futures]

@@ -76,8 +76,12 @@ class StockEngine(models.AbstractModel):
         if not _MOVE_SCOPE.get():
             raise ValidationError(_('Complete catch-weight lines through their stock move or picking; direct line execution is unsupported.'))
         move = line.move_id
-        if 'pos_order_id' in line.picking_id._fields and line.picking_id.pos_order_id:
+        if any(name in line.picking_id._fields and line.picking_id[name]
+               for name in ('pos_order_id', 'pos_session_id')):
             raise ValidationError(_('POS catch-weight integration is unsupported.'))
+        if any(name in move._fields and move[name]
+               for name in ('production_id', 'raw_material_production_id')):
+            raise ValidationError(_('Manufacturing catch-weight integration is unsupported.'))
         if move and (move.product_id != line.product_id or move.company_id != line.company_id
                      or move.picking_id != line.picking_id):
             raise ValidationError(_('Catch-weight line product, company and picking must match its stock move.'))
@@ -392,7 +396,12 @@ class StockMoveLine(models.Model):
     def _cw_fingerprint(self):
         self.ensure_one()
         data = {key: self[key].id if self._fields[key].type == 'many2one' else self[key]
-                for key in sorted(IDENTITY - {'quant_id'})}
+                for key in sorted(IDENTITY - {'quant_id', 'cw_original_ledger_id'})}
+        # Preserve Phase 2 event fingerprints for unchanged receipt/delivery
+        # history. Explicit return allocation extends the fingerprint only when
+        # present; no historical event is rewritten during upgrade.
+        if self.cw_original_ledger_id:
+            data['cw_original_ledger_id'] = self.cw_original_ledger_id.id
         data.update(executed_product_quantity=str(self.quantity_product_uom),
                     weight=str(canonical(self.cw_actual_weight_kg)), original=str(self.cw_actual_weight),
                     unit=self.cw_weight_uom_id.id, measured_by=self.cw_measured_by_id.id,

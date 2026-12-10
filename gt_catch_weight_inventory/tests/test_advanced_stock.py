@@ -239,7 +239,7 @@ class TestAdvancedStock(CatchWeightCase):
         a = self.lot('SERIAL-1', self.serial_product)
         b = self.lot('SERIAL-2', self.serial_product)
         self.complete(1, 9.8, product=self.serial_product, lot=a)
-        self.complete(1, 10.2, product=self.serial_product, lot=b)
+        p, receipt_b, line_b = self.complete(1, 10.2, product=self.serial_product, lot=b)
         p, m, l = self.operation(1, 9.8, product=self.serial_product, lot=a)
         with self.assertRaises((ValidationError, UserError)):
             m._action_done()
@@ -251,6 +251,11 @@ class TestAdvancedStock(CatchWeightCase):
         m._action_done()
         self.assert_stock(self.target, 1, 9.8, product=self.serial_product, lot=a)
         self.assert_stock(self.location, 1, 10.2, product=self.serial_product, lot=b)
+        p, delivery_a, line_a = self.complete(1, 9.8, source=self.target, dest=self.customer, product=self.serial_product, lot=a)
+        self.complete(1, 9.8, source=self.customer, original=delivery_a, product=self.serial_product, lot=a)
+        self.complete(1, 10.2, source=self.location, dest=self.supplier, original=receipt_b, product=self.serial_product, lot=b)
+        self.assert_stock(self.location, 1, 9.8, product=self.serial_product, lot=a)
+        self.assert_stock(self.location, 0, 0, product=self.serial_product, lot=b)
         p, m, l = self.operation(2, 20, product=self.serial_product, lot_name='SERIAL-GROUP')
         with self.assertRaises((ValidationError, UserError)):
             m._action_done()
@@ -259,14 +264,16 @@ class TestAdvancedStock(CatchWeightCase):
         package = self.env['stock.package'].create({'name': 'PALLET-1'})
         other = self.env['stock.package'].create({'name': 'PALLET-2'})
         lot = self.lot('PACKAGE-LOT')
+        second_lot = self.lot('PACKAGE-LOT-2')
         self.complete(40, 395.2, result_package=package)
         self.complete(60, 591.3, result_package=other)
         self.complete(2, 19, product=self.lot_product, lot=lot, result_package=package)
+        self.complete(3, 30, product=self.lot_product, lot=second_lot, result_package=package)
         # Include ordinary stock in the same physical pallet.
         p, m, l = self.operation(5, product=self.normal_product, result_package=package)
         m._action_done()
         p, m, l = self.operation(40, 395.2, source=self.location, dest=self.target, package=package, result_package=package)
-        for product, qty, kg, identity_lot in ((self.lot_product, 2, 19, lot), (self.normal_product, 5, None, None)):
+        for product, qty, kg, identity_lot in ((self.lot_product, 2, 19, lot), (self.lot_product, 3, 30, second_lot), (self.normal_product, 5, None, None)):
             unused, extra, line = self.operation(qty, kg, source=self.location, dest=self.target, product=product,
                 lot=identity_lot, package=package, result_package=package)
             extra.picking_id = p
@@ -276,6 +283,7 @@ class TestAdvancedStock(CatchWeightCase):
         p._action_done()
         self.assert_stock(self.target, 40, 395.2, package=package)
         self.assert_stock(self.target, 2, 19, product=self.lot_product, lot=lot, package=package)
+        self.assert_stock(self.target, 3, 30, product=self.lot_product, lot=second_lot, package=package)
         self.assert_stock(self.location, 60, 591.3, package=other)
         self.complete(10, 98, source=self.target, dest=self.customer, package=package)
         self.assert_stock(self.target, 30, 297.2, package=package)
