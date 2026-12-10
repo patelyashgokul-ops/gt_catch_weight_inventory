@@ -493,3 +493,15 @@ class TestStockEngine(CatchWeightCase):
             p.button_validate()
         self.assertEqual(self.pieces(), 0)
         self.assertFalse(self.balance())
+
+    def test_final_review_mismatched_move_line_product_rejected(self):
+        p, m, l = self.movement(10)
+        l.unlink()
+        self.env['stock.move.line'].create({'move_id': m.id, 'picking_id': p.id,
+            'product_id': self.normal_product.id, 'uom_id': self.unit.id, 'quantity': 10,
+            'location_id': self.supplier.id, 'location_dest_id': self.location.id, 'picked': True})
+        with self.assertRaises(ValidationError):
+            m._action_done()
+        self.assertNotEqual(m.state, 'done')
+        self.assertEqual(self.pieces(), 0)
+        self.assertFalse(self.balance())

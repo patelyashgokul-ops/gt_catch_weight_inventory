@@ -73,6 +73,9 @@ class StockEngine(models.AbstractModel):
         if not _MOVE_SCOPE.get():
             raise ValidationError(_('Complete catch-weight lines through their stock move or picking; direct line execution is unsupported.'))
         move = line.move_id
+        if move and (move.product_id != line.product_id or move.company_id != line.company_id
+                     or move.picking_id != line.picking_id):
+            raise ValidationError(_('Catch-weight line product, company and picking must match its stock move.'))
         source, dest = line.location_id, line.location_dest_id
         pair = (source.usage, dest.usage)
         kind = {('supplier', 'internal'): 'receipt', ('internal', 'customer'): 'delivery'}.get(pair)
@@ -397,6 +400,9 @@ class StockMove(models.Model):
             keys = {(c.company_id.id, c.product_id.id) for c in configs}
             for move in self:
                 if (move.company_id.id, move.product_id.id) in keys and move.state not in ('done', 'cancel'):
+                    if any(line.product_id != move.product_id or line.company_id != move.company_id
+                           or line.picking_id != move.picking_id for line in move.move_line_ids):
+                        raise ValidationError(_('Catch-weight move lines must match the move product, company and picking.'))
                     if move.quantity != move.product_uom_qty:
                         raise ValidationError(_('Partial and excess catch-weight execution is deferred to Phase 3.'))
             with completion_scope(_MOVE_SCOPE):
