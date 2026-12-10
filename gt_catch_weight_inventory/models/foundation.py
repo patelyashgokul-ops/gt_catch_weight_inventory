@@ -19,9 +19,11 @@ class ProtectedWeightRecord(models.AbstractModel):
     display_weight_uom_id = fields.Many2one('uom.uom', compute='_compute_display_weight', compute_sudo=False)
 
     def _compute_display_weight(self):
+        configs = self.env['gt.cw.config'].with_context(active_test=False).search([
+            ('company_id', 'in', self.company_id.ids), ('product_id', 'in', self.product_id.ids)])
+        by_identity = {(config.company_id.id, config.product_id.id): config for config in configs}
         for record in self:
-            config = self.env['gt.cw.config'].with_context(active_test=False).search([
-                ('company_id', '=', record.company_id.id), ('product_id', '=', record.product_id.id)], limit=1)
+            config = by_identity.get((record.company_id.id, record.product_id.id), self.env['gt.cw.config'])
             unit = config.display_weight_uom_id or self.env.ref('uom.product_uom_kgm')
             record.display_weight_uom_id = unit
             record.display_weight = self.env['gt.cw.weight']._from_kg(record.weight_kg, unit, config.weight_rounding or None)
@@ -69,12 +71,15 @@ class CatchWeightBalance(models.Model):
 
     def _compute_piece_quantity(self):
         # Exact matching: no descendants, no other owners, no nullable-dimension fallback.
+        groups = self.env['stock.quant']._read_group([
+            ('company_id', 'in', self.company_id.ids), ('product_id', 'in', self.product_id.ids),
+            ('location_id', 'in', self.location_id.ids), ('lot_id', 'in', self.lot_id.ids + [False]),
+            ('package_id', 'in', self.package_id.ids + [False]), ('owner_id', '=', False)],
+            ['company_id', 'product_id', 'location_id', 'lot_id', 'package_id'], ['quantity:sum'])
+        totals = {tuple(dimension.id for dimension in row[:5]): row[5] for row in groups}
         for record in self:
-            quants = self.env['stock.quant'].search([
-                ('company_id', '=', record.company_id.id), ('product_id', '=', record.product_id.id),
-                ('location_id', '=', record.location_id.id), ('lot_id', '=', record.lot_id.id),
-                ('package_id', '=', record.package_id.id), ('owner_id', '=', False)])
-            record.piece_quantity = sum(quants.mapped('quantity'))
+            key = (record.company_id.id, record.product_id.id, record.location_id.id, record.lot_id.id, record.package_id.id)
+            record.piece_quantity = totals.get(key, 0)
 
     @api.constrains('location_id', 'company_id', 'package_id')
     def _check_location(self):

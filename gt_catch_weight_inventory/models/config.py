@@ -45,10 +45,18 @@ class CatchWeightConfig(models.Model):
         domain = [('company_id', '=', self.company_id.id), ('product_id', '=', self.product_id.id)]
         return any(self.env[name].search_count(domain, limit=1) for name in ('gt.cw.balance', 'gt.cw.ledger'))
 
+    def _validate_numeric_values(self, values):
+        # Validate before Odoo Float conversion/rounding, including import strings.
+        for name in ('nominal_weight_per_piece', 'minimum_weight_per_piece',
+                     'maximum_weight_per_piece', 'weight_rounding'):
+            if name in values:
+                number(values[name], zero=name in ('minimum_weight_per_piece', 'maximum_weight_per_piece'))
+
     @api.model_create_multi
     def create(self, vals_list):
         for vals in vals_list:
             self._authorize([vals.get('company_id', self.env.company.id)])
+            self._validate_numeric_values(vals)
             if vals.get('activation_date') or vals.get('state') == 'active':
                 raise ValidationError(_("Operational activation requires the verified stock engine and measured opening balances in later phases."))
             vals['configured_by_id'] = self.env.uid
@@ -60,6 +68,7 @@ class CatchWeightConfig(models.Model):
 
     def write(self, vals):
         self._authorize(self.company_id.ids + ([vals['company_id']] if vals.get('company_id') else []))
+        self._validate_numeric_values(vals)
         if {'activation_date', 'configured_by_id'} & vals.keys() or vals.get('state') == 'active':
             raise ValidationError(_("Operational activation and activation metadata are unavailable in Phase 1."))
         if set(vals) - {'notes'}:

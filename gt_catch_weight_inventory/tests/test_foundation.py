@@ -101,6 +101,8 @@ class TestFoundation(CatchWeightCase):
         for user in (self.outsider, self.operator, self.supervisor, self.auditor):
             with self.assertRaises(AccessError):
                 record.with_user(user).write({'notes': 'forbidden'})
+            with self.assertRaises(AccessError):
+                record.with_user(user).unlink()
 
     def test_p1_t13_company_configuration(self):
         with self.assertRaises(AccessError), self.cr.savepoint():
@@ -140,6 +142,10 @@ class TestFoundation(CatchWeightCase):
         config = self.configs.create(self.config_values())
         balance, ledger = self.seed_balance(), self.seed_ledger()
         for record in (balance, ledger):
+            with self.assertRaises(AccessError):
+                record.sudo().write({'weight_kg': 999})
+            with self.assertRaises(AccessError):
+                record.sudo().unlink()
             for user in (self.manager, self.operator, self.auditor):
                 with self.assertRaises(AccessError):
                     record.with_user(user).write({'weight_kg': 999})
@@ -230,6 +236,34 @@ class TestFoundation(CatchWeightCase):
             for suffix in ('root', 'config', 'balance', 'ledger'):
                 self.assertIn(self.env.ref('gt_catch_weight_inventory.menu_cw_' + suffix).id, visible)
         self.assertTrue(self.env.ref('gt_catch_weight_inventory.menu_cw_root').parent_id == self.env.ref('stock.menu_stock_root'))
+
+    def test_piece_balance_exact_identity(self):
+        owner = self.env['res.partner'].create({'name': 'CW Third Party'})
+        quant = self.env['stock.quant']
+        quant._update_available_quantity(self.product, self.location, 3)
+        quant._update_available_quantity(self.product, self.location, 5, owner_id=owner)
+        balance = self.seed_balance()
+        self.assertEqual(balance.with_user(self.auditor).piece_quantity, 3)
+        with self.assertRaises(AccessError):
+            balance.with_user(self.manager).write({'piece_quantity': 999})
+        quant._update_available_quantity(self.product, self.location, 2)
+        balance.invalidate_recordset(['piece_quantity'])
+        self.assertEqual(balance.with_user(self.auditor).piece_quantity, 5)
+
+    def test_relation_company_contract(self):
+        foreign_product = self.make_product('CW Foreign Product', company_id=self.other_company.id)
+        configs = self.env['gt.cw.config'].with_user(self.multi_manager).with_context(
+            allowed_company_ids=(self.company | self.other_company).ids)
+        with self.assertRaises(ValidationError), self.cr.savepoint():
+            configs.create(self.config_values(product_id=foreign_product.id))
+        with self.assertRaises(ValidationError), self.cr.savepoint():
+            self.seed_balance(location_id=self.other_location.id)
+        with self.assertRaises(ValidationError), self.cr.savepoint():
+            self.seed_balance(location_id=self.env.ref('stock.stock_location_suppliers').id)
+        lot = self.env['stock.lot'].create({'name': 'CW Wrong Product Lot', 'product_id': self.lot_product.id,
+                                           'company_id': self.company.id})
+        with self.assertRaises(ValidationError), self.cr.savepoint():
+            self.seed_balance(lot_id=lot.id)
 
     def test_p1_t24_update_contract(self):
         # Actual -u execution is recorded separately in .test/update.log.
