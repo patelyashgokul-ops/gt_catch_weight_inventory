@@ -21,6 +21,7 @@ class TestReview(CatchWeightCase):
                              (self.weights._from_kg, (1, self.kg, '1e-100'))):
             with self.subTest(method=method.__name__, args=args), self.assertRaises(ValidationError):
                 method(*args)
+        self.assertFalse(self.weights._within_tolerance('1.0000000005', 1, 1, 1))
 
     def test_search_filter_without_company_context(self):
         from lxml import etree

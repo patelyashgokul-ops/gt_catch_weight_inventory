@@ -19,6 +19,7 @@ class ProtectedWeightRecord(models.AbstractModel):
                                   digits=(24, 9), aggregator=None)
     display_weight_uom_id = fields.Many2one('uom.uom', compute='_compute_display_weight', compute_sudo=False)
 
+    @api.depends('company_id', 'product_id', 'weight_kg')
     def _compute_display_weight(self):
         configs = self.env['gt.cw.config'].with_context(active_test=False).search([
             ('company_id', 'in', self.company_id.ids), ('product_id', 'in', self.product_id.ids)])
@@ -70,6 +71,10 @@ class CatchWeightBalance(models.Model):
         'A weight balance already exists for this exact stock identity.')
     _weight_nonnegative = models.Constraint("CHECK(weight_kg >= 0 AND weight_kg < 'Infinity'::float8)", 'Balance must be finite and nonnegative.')
 
+    @api.depends('company_id', 'product_id', 'location_id', 'lot_id', 'package_id',
+                 'product_id.stock_quant_ids.quantity', 'product_id.stock_quant_ids.company_id',
+                 'product_id.stock_quant_ids.location_id', 'product_id.stock_quant_ids.lot_id',
+                 'product_id.stock_quant_ids.package_id', 'product_id.stock_quant_ids.owner_id')
     def _compute_piece_quantity(self):
         # Exact matching: no descendants, no other owners, no nullable-dimension fallback.
         groups = self.env['stock.quant']._read_group([

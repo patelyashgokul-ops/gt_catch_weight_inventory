@@ -1,8 +1,13 @@
 """Central conversion boundary: exact international pound; no nominal fallback."""
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, DecimalException, InvalidOperation, ROUND_HALF_UP
+from math import isfinite
 
 from odoo import _, models
 from odoo.exceptions import ValidationError
+
+
+KG_QUANTUM = Decimal('0.000000001')
+MAX_WEIGHT_KG = Decimal('1000000000000')
 
 
 def number(value, *, zero=False):
@@ -31,21 +36,32 @@ class WeightService(models.AbstractModel):
 
     def _to_kg(self, value, uom, *, zero=False):
         # Canonical boundary: 9 decimal KG places, once on measurement entry.
-        result = number(value, zero=zero) * self._unit_factor(uom)
         try:
-            result = result.quantize(Decimal('0.000000001'), rounding=ROUND_HALF_UP)
-        except InvalidOperation:
+            result = number(value, zero=zero) * self._unit_factor(uom)
+            result = result.quantize(KG_QUANTUM, rounding=ROUND_HALF_UP)
+        except DecimalException:
             raise ValidationError(_("Weight exceeds supported precision.")) from None
-        if result > Decimal('1000000000000') or (not zero and result == 0):
+        if result > MAX_WEIGHT_KG or (not zero and result == 0):
             raise ValidationError(_("Weight is outside the supported measurement range."))
         return float(result)
 
     def _from_kg(self, value, uom, rounding=None):
-        result = number(value, zero=True) / self._unit_factor(uom)
-        if rounding is not None:
-            step = number(rounding)
-            result = (result / step).quantize(Decimal('1'), rounding=ROUND_HALF_UP) * step
-        return float(result)
+        canonical = number(value, zero=True)
+        if canonical > MAX_WEIGHT_KG:
+            raise ValidationError(_("Weight is outside the supported measurement range."))
+        try:
+            result = canonical / self._unit_factor(uom)
+            if rounding is not None:
+                step = number(rounding)
+                if step < KG_QUANTUM:
+                    raise ValidationError(_("Display rounding cannot be finer than nine decimal places."))
+                result = (result / step).quantize(Decimal('1'), rounding=ROUND_HALF_UP) * step
+            output = float(result)
+        except (DecimalException, OverflowError):
+            raise ValidationError(_("Weight exceeds supported precision.")) from None
+        if not isfinite(output):
+            raise ValidationError(_("Converted weight must remain finite."))
+        return output
 
     def _check_pieces(self, quantity):
         pieces = number(quantity, zero=True)
@@ -65,5 +81,9 @@ class WeightService(models.AbstractModel):
         lower, upper = number(minimum_kg), number(maximum_kg)
         if lower > upper:
             raise ValidationError(_("Minimum weight cannot exceed maximum weight."))
-        quantum = Decimal('0.000000001')
-        return (lower * pieces).quantize(quantum) <= actual.quantize(quantum) <= (upper * pieces).quantize(quantum)
+        try:
+            return ((lower * pieces).quantize(KG_QUANTUM, rounding=ROUND_HALF_UP)
+                    <= actual.quantize(KG_QUANTUM, rounding=ROUND_HALF_UP)
+                    <= (upper * pieces).quantize(KG_QUANTUM, rounding=ROUND_HALF_UP))
+        except DecimalException:
+            raise ValidationError(_("Tolerance calculation exceeds supported precision.")) from None
