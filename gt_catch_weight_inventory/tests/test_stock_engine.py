@@ -214,6 +214,14 @@ class TestStockEngine(CatchWeightCase):
         clone = l.copy()
         self.assertFalse(clone.cw_measured_at)
         self.assertEqual(clone.cw_actual_weight, 0)
+        original, original_move, original_line = self.movement(10, 100)
+        self.env['stock.picking'].create({'backorder_id': original.id,
+            'picking_type_id': original.picking_type_id.id, 'company_id': self.company.id,
+            'location_id': self.supplier.id, 'location_dest_id': self.location.id})
+        with self.assertRaises(ValidationError):
+            original_move._action_done()
+        self.assertFalse(original_line.cw_ledger_id)
+        self.assertEqual(self.pieces(), 0)
 
     def test_p2_t33_t38_unsupported_routes_and_quant_edits(self):
         p, m, l = self.movement(10, 100)

@@ -82,7 +82,7 @@ class StockEngine(models.AbstractModel):
         if (not kind or not move or move.state == 'cancel' or not line.picking_id
                 or move.is_inventory or move.is_scrap or move.origin_returned_move_id
                 or move.move_orig_ids or move.move_dest_ids
-                or line.picking_id.backorder_id or line.picking_id.return_id
+                or line.picking_id.backorder_id or line.picking_id.backorder_ids or line.picking_id.return_id
                 or line.product_id.tracking or line.lot_id or line.lot_name
                 or line.package_id or line.result_package_id or line.owner_id
                 or line.picking_id.owner_id):
