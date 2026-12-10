@@ -125,6 +125,16 @@ class CatchWeightLedger(models.Model):
     reversal_of_id = fields.Many2one('gt.cw.ledger', check_company=True, ondelete='restrict')
     reason = fields.Text()
 
+    measured_by_id = fields.Many2one('res.users', ondelete='restrict')
+    measured_at = fields.Datetime()
+    nominal_weight_kg = fields.Float(digits=(24, 9))
+    expected_weight_kg = fields.Float(digits=(24, 9))
+    variance_weight_kg = fields.Float(digits=(24, 9))
+    balance_id = fields.Many2one('gt.cw.balance', check_company=True, ondelete='restrict')
+    balance_before_kg = fields.Float(digits=(24, 9))
+    balance_after_kg = fields.Float(digits=(24, 9))
+    event_fingerprint = fields.Char(index=True)
+
     _transaction_unique = models.Constraint('UNIQUE(transaction_uid)', 'Transaction identifier must be unique.')
     _event_unique = models.Constraint('UNIQUE(event_key)', 'This weight event has already been posted.')
     _weight_positive = models.Constraint("CHECK(weight_kg > 0 AND weight_kg < 'Infinity'::float8)", 'Ledger weight must be finite and positive.')
