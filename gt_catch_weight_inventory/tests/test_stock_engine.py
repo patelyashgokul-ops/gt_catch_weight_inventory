@@ -281,6 +281,14 @@ class TestStockEngine(CatchWeightCase):
                 if user != self.auditor:
                     node = tree.xpath("//field[@name='cw_actual_weight']")[0]
                     self.assertIn('done', node.get('readonly'))
+            search_arch = self.env['stock.move.line'].with_user(user).get_view(
+                self.env.ref('stock.stock_move_line_view_search').id, 'search')['arch']
+            self.assertEqual(etree.fromstring(search_arch).tag, 'search')
+            metadata = self.env['stock.move.line'].with_user(user).fields_get(
+                ['cw_actual_weight_kg', 'cw_measured_at', 'cw_measured_by_id'])
+            self.assertEqual(tuple(metadata['cw_actual_weight_kg']['digits']), (24, 9))
+            self.assertTrue(metadata['cw_measured_at']['readonly'])
+            self.assertTrue(metadata['cw_measured_by_id']['readonly'])
             arch = self.env['stock.picking'].with_user(user).get_view(
                 self.env.ref('stock.view_picking_form').id, 'form')['arch']
             self.assertIn('cw_measurements_incomplete', arch)

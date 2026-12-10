@@ -275,6 +275,8 @@ class StockMoveLine(models.Model):
             if not line.cw_enabled or line.state in ('done', 'cancel'):
                 raise ValidationError(_('Measurement requires a draft operational catch-weight line.'))
             unit = self.env['uom.uom'].browse(values.get('cw_weight_uom_id', line.cw_weight_uom_id.id))
+            if not unit.exists():
+                raise ValidationError(_('Select kilograms or pounds for the original measurement.'))
             kg = self.env['gt.cw.weight']._measurement(line._cw_pieces(), line.cw_actual_weight, unit)
             super(StockMoveLine, line).write({'cw_actual_weight_kg': kg,
                 'cw_measured_by_id': self.env.uid, 'cw_measured_at': fields.Datetime.now()})
