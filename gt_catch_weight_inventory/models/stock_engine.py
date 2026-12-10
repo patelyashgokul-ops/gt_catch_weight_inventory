@@ -89,6 +89,15 @@ class StockEngine(models.AbstractModel):
             raise ValidationError(_('This catch-weight route or stock dimension is unsupported in Phase 2.'))
         if line.picking_id.picking_type_id.code != ('incoming' if kind == 'receipt' else 'outgoing'):
             raise ValidationError(_('Catch-weight requires an ordinary one-step receipt or delivery.'))
+        warehouse = line.picking_id.picking_type_id.warehouse_id
+        if warehouse and ((kind == 'receipt' and warehouse.reception_steps != 'one_step')
+                          or (kind == 'delivery' and warehouse.delivery_steps != 'ship_only')):
+            raise ValidationError(_('Multi-step catch-weight warehouse routes are unsupported in Phase 2.'))
+        rule_warehouse = move.warehouse_id or warehouse
+        if not dest.warehouse_id:
+            rule_warehouse = self.env['stock.warehouse']
+        if self.env['stock.rule'].sudo()._get_push_rule(move, dest, move.route_ids, rule_warehouse):
+            raise ValidationError(_('Catch-weight push rules are unsupported in Phase 2.'))
         internal = dest if kind == 'receipt' else source
         if internal.company_id != line.company_id or any(
                 loc.company_id and loc.company_id != line.company_id for loc in (source, dest)):

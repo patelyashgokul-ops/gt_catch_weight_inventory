@@ -46,10 +46,10 @@
           <field name="cw_actual_weight_kg" invisible="not cw_enabled" readonly="1"/>
           <field name="cw_weight_variance_kg" invisible="not cw_enabled" readonly="1"/>
           <field name="cw_measurement_state" invisible="not cw_enabled" readonly="1"/>
-          <field name="cw_average_weight_per_piece" readonly="state in ('done', 'cancel')"/>
-          <field name="cw_weight_variance_percent" readonly="state in ('done', 'cancel')"/>
-          <field name="cw_measured_by_id" readonly="state in ('done', 'cancel')"/>
-          <field name="cw_measured_at" readonly="state in ('done', 'cancel')"/>
+          <field name="cw_average_weight_per_piece" readonly="1"/>
+          <field name="cw_weight_variance_percent" readonly="1"/>
+          <field name="cw_measured_by_id" readonly="1"/>
+          <field name="cw_measured_at" readonly="1"/>
           <field name="cw_measurement_note" readonly="state in ('done', 'cancel')"/>
         </group>
       </xpath>

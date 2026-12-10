@@ -286,6 +286,8 @@ class TestStockEngine(CatchWeightCase):
                     self.env.ref('gt_catch_weight_inventory.view_cw_stock_line_' + suffix).id, kind)['arch']
                 tree = etree.fromstring(arch)
                 self.assertTrue(tree.xpath("//field[@name='cw_measurement_state']"))
+                for audit_node in tree.xpath("//field[@name='cw_measured_by_id' or @name='cw_measured_at']"):
+                    self.assertEqual(audit_node.get('readonly'), '1')
                 if user != self.auditor:
                     node = tree.xpath("//field[@name='cw_actual_weight']")[0]
                     self.assertIn('done', node.get('readonly'))
@@ -505,3 +507,32 @@ class TestStockEngine(CatchWeightCase):
         self.assertNotEqual(m.state, 'done')
         self.assertEqual(self.pieces(), 0)
         self.assertFalse(self.balance())
+
+    def test_final_review_multistep_warehouse_rejected(self):
+        p, m, l = self.movement(10, 100)
+        self.env.flush_all()
+        self.cr.execute("UPDATE stock_warehouse SET reception_steps='two_steps' WHERE id=%s", [self.warehouse.id])
+        self.env.invalidate_all()
+        with self.assertRaisesRegex(ValidationError, 'Multi-step'):
+            p.button_validate()
+        self.assertEqual(self.pieces(), 0)
+        self.assertFalse(self.balance())
+
+    def test_final_review_manual_and_transparent_push_rules_rejected(self):
+        for auto in ('manual', 'transparent'):
+            with self.cr.savepoint() as scope:
+                p, m, l = self.movement(10, 100)
+                target = self.env['stock.location'].create({'name': 'CW push target', 'usage': 'internal',
+                    'company_id': self.company.id, 'location_id': self.location.id})
+                route = self.env['stock.route'].create({'name': 'CW unsupported push', 'company_id': self.company.id})
+                self.env['stock.rule'].create({'name': 'CW push rule', 'route_id': route.id,
+                    'action': 'push', 'auto': auto, 'company_id': self.company.id,
+                    'location_src_id': self.location.id, 'location_dest_id': target.id,
+                    'picking_type_id': self.warehouse.int_type_id.id})
+                m.route_ids = [Command.link(route.id)]
+                with self.assertRaisesRegex(ValidationError, 'push rules'):
+                    p.button_validate()
+                self.assertEqual(self.pieces(), 0)
+                self.assertFalse(self.balance())
+                self.assertFalse(l.cw_ledger_id)
+                scope.rollback()
