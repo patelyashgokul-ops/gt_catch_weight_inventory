@@ -142,6 +142,7 @@ class TestAdvancedStock(CatchWeightCase):
                 p, scrap, l = self.operation(3, 29.4, source=self.location, dest=self.company.scrap_location_id,
                     package=a, scrap=True, **identity)
                 scrap.action_scrap()
+                self.assertEqual(scrap.state, 'done')
                 self.complete(10, 98.6, source=self.location, dest=self.supplier, original=receipt, package=a, **identity)
                 self.assert_stock(self.location, 47, 463.3, package=a, **identity)
                 self.assert_stock(self.target, 25, 247.1, package=b, **identity)
@@ -189,7 +190,13 @@ class TestAdvancedStock(CatchWeightCase):
         output.move_line_ids.write({'cw_actual_weight': 99})
         output._action_done()
         self.assert_stock(self.warehouse.wh_output_stock_loc_id, 10, 99)
-        self.complete(10, 99, source=self.warehouse.wh_output_stock_loc_id, dest=self.customer)
+        dispatch = output.move_dest_ids.filtered(lambda m: m.state not in ('done', 'cancel'))
+        self.assertEqual(len(dispatch), 1)
+        self.assertFalse(dispatch.move_line_ids.cw_measured_at)
+        dispatch.quantity = 10
+        dispatch.picked = True
+        dispatch.move_line_ids.write({'cw_actual_weight': 99})
+        dispatch._action_done()
         self.assert_stock(self.warehouse.wh_output_stock_loc_id, 0, 0)
 
     def test_p3_t09_t13_lot_identity_and_creation(self):
@@ -402,6 +409,7 @@ class TestAdvancedStock(CatchWeightCase):
                 m._action_scrap()
         self.assert_stock(self.location, 10, 99, product=self.lot_product, lot=lot, package=package)
         m.action_scrap()
+        self.assertEqual(m.state, 'done')
         m._action_done()
         self.assert_stock(self.location, 7, 69.6, product=self.lot_product, lot=lot, package=package)
         self.assertEqual(self.env['gt.cw.ledger'].search_count([('scrap_move_id', '=', m.id)]), 1)

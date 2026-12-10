@@ -107,13 +107,16 @@ class StockEngine(models.AbstractModel):
             rule_warehouse = self.env['stock.warehouse']
         routes = move.route_ids | line.result_package_id.package_type_id.route_ids
         push = self.env['stock.rule'].sudo()._get_push_rule(move, dest, routes, rule_warehouse)
-        if push and (push.auto == 'transparent' or push.location_src_id.usage != 'internal'
-                     or push.location_dest_id.usage != 'internal'
-                     or push.location_src_id.company_id != line.company_id
-                     or push.location_dest_id.company_id != line.company_id
-                     or push.picking_type_id.code != 'internal'
+        supported_push = (push.location_src_id.usage == 'internal'
+            and push.location_src_id.company_id == line.company_id
+            and ((push.location_dest_id.usage == 'internal' and push.location_dest_id.company_id == line.company_id
+                  and push.picking_type_id.code == 'internal')
+                 or (push.location_dest_id.usage == 'customer'
+                     and (not push.location_dest_id.company_id or push.location_dest_id.company_id == line.company_id)
+                     and push.picking_type_id.code == 'outgoing')))
+        if push and (push.auto == 'transparent' or not supported_push
                      or (push.company_id and push.company_id != line.company_id)):
-            raise ValidationError(_('Unsupported catch-weight push rules: only separately measured company-owned internal legs are supported.'))
+            raise ValidationError(_('Unsupported catch-weight push rules: every generated internal or delivery leg requires a fresh measurement.'))
         internal = dest if kind in ('receipt', 'customer_return') else source
         if any(loc.company_id != line.company_id for loc in (source, dest) if loc.usage == 'internal') or any(
                 loc.company_id and loc.company_id != line.company_id for loc in (source, dest)):
@@ -557,6 +560,22 @@ class StockMoveLine(models.Model):
 
 class StockMove(models.Model):
     _inherit = 'stock.move'
+
+    def check_available_qty(self):
+        self.ensure_one()
+        if self.env['gt.cw.engine']._configs(self.product_id, self.company_id):
+            # Core scrap preflight derives package from destination packages.
+            # For CW scrap, use the actual source identity of each detailed line.
+            # This is informational; the locked engine rechecks the entire batch.
+            for line in self.move_line_ids.filtered(lambda l: l.quantity > 0):
+                quants = self.env['stock.quant'].search([
+                    ('company_id', '=', line.company_id.id), ('product_id', '=', line.product_id.id),
+                    ('location_id', '=', line.location_id.id), ('lot_id', '=', line.lot_id.id),
+                    ('package_id', '=', line.package_id.id), ('owner_id', '=', False)])
+                if sum(quants.mapped('quantity')) < line.quantity_product_uom:
+                    return False
+            return bool(self.move_line_ids)
+        return super().check_available_qty()
 
     def _action_scrap(self):
         with self.env.cr.savepoint():
