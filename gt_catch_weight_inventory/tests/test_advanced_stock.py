@@ -545,6 +545,25 @@ class TestAdvancedStock(CatchWeightCase):
         move._action_done()
         self.assert_stock(self.location, 9, 90)
 
+    def test_audit_package_nesting_cannot_enter_cw_container(self):
+        container = self.env['stock.package'].create({'name': 'AUDIT-CW-CONTAINER'})
+        child = self.env['stock.package'].create({'name': 'AUDIT-ORDINARY-CHILD'})
+        self.complete(10, 100, result_package=container)
+        for field in ('parent_package_id', 'package_dest_id'):
+            with self.assertRaises(ValidationError):
+                child.write({field: container.id})
+            self.assertFalse(child[field])
+            with self.assertRaises(ValidationError):
+                self.env['stock.package'].create({'name': 'AUDIT-FORBIDDEN-CREATE', field: container.id})
+            with self.assertRaises(ValidationError):
+                self.env['stock.package'].with_context(**{'default_' + field: container.id}).create({
+                    'name': 'AUDIT-FORBIDDEN-DEFAULT'})
+        self.assert_stock(self.location, 10, 100, package=container)
+        # Nesting unrelated ordinary packages remains standard behavior.
+        ordinary = self.env['stock.package'].create({'name': 'AUDIT-ORDINARY-CONTAINER'})
+        child.parent_package_id = ordinary
+        self.assertEqual(child.parent_package_id, ordinary)
+
     def test_p3_transfer_performance_multiple_products_lots_packages(self):
         picking = self.env['stock.picking']
         for i in range(4):
