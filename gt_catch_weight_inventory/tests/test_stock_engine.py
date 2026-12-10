@@ -427,3 +427,32 @@ class TestStockEngine(CatchWeightCase):
         l.write({'quantity': 9, 'cw_actual_weight': 0})
         self.assertFalse(l.cw_measured_at)
         self.assertEqual(l.cw_measurement_state, 'missing')
+    def test_p2_second_ledger_failure_rolls_back_entire_batch(self):
+        p, m, l = self.movement(10, 100)
+        extra = self.env['stock.move'].create({'product_id': self.product.id, 'product_uom_qty': 5,
+            'uom_id': self.unit.id, 'location_id': self.supplier.id, 'location_dest_id': self.location.id,
+            'company_id': self.company.id, 'picking_id': p.id})
+        extra._action_confirm(merge=False)
+        extra.quantity = 5
+        extra.picked = True
+        extra.move_line_ids.with_user(self.operator).write({'cw_actual_weight': 50})
+        engine_type = type(self.env['gt.cw.engine'])
+        real_create = engine_type._create_ledger
+        created = []
+        def fail_second(engine, values):
+            if created:
+                raise RuntimeError('test-only second ledger failure')
+            ledger = real_create(engine, values)
+            created.append(ledger.id)
+            return ledger
+        with patch.object(engine_type, '_create_ledger', fail_second):
+            with self.assertRaises(RuntimeError):
+                p.button_validate()
+        self.assertEqual(len(created), 1)
+        self.assertEqual(self.pieces(), 0)
+        self.assertFalse(self.balance())
+        self.assertFalse(self.env['gt.cw.ledger'].search([('product_id', '=', self.product.id)]))
+        self.assertFalse(p.move_line_ids.cw_ledger_id)
+        p.button_validate()
+        self.assertEqual(self.pieces(), 15)
+        self.assert_weight(self.balance().weight_kg, 150)
