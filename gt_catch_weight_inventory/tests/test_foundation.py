@@ -222,6 +222,16 @@ class TestFoundation(CatchWeightCase):
                         self.assertEqual(arch.get('edit'), '0')
                 self.assertTrue(records.has_access('read'))
                 self.assertEqual(records.has_access('create'), model == 'config' and user == self.manager)
+                metadata = records.fields_get(['company_id', 'product_id', 'weight_kg'])
+                self.assertTrue(metadata['company_id']['required'])
+                self.assertTrue(metadata['product_id']['required'])
+                if model != 'config':
+                    self.assertEqual(records._fields['weight_kg'].digits, (24, 9))
+                    self.assertIsNone(records._fields['display_weight'].aggregator)
+                else:
+                    form = records.get_view(self.env.ref('gt_catch_weight_inventory.view_cw_config_form').id, 'form')
+                    unit_field = etree.fromstring(form['arch']).xpath("//field[@name='display_weight_uom_id']")[0]
+                    self.assertEqual(ast.literal_eval(unit_field.get('domain')), [('id', 'in', [self.kg.id, self.lb.id])])
             for model, xmlid in [('product.template', 'product.product_template_form_view'), ('product.product', 'product.product_normal_form_view')]:
                 arch = self.env[model].with_user(user).get_view(self.env.ref(xmlid).id, 'form')['arch']
                 self.assertIn('action_cw_configurations', arch)
