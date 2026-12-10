@@ -116,7 +116,6 @@ class TestStockEngine(CatchWeightCase):
             m._action_cancel()
         # A valid standard piece quant without weight is never estimated.
         balance = self.balance()
-        self.cr.execute('DELETE FROM gt_cw_ledger WHERE product_id=%s', [self.product.id]) if False else None
         self.cr.execute('UPDATE gt_cw_balance SET weight_kg=0 WHERE id=%s', [balance.id])
         self.env.invalidate_all()
         p, m, l = self.movement(10, 100, delivery=True)
@@ -124,7 +123,6 @@ class TestStockEngine(CatchWeightCase):
             p.button_validate()
 
     def test_p2_t17_t18_t19_measurement_invalidation(self):
-        self.config.write({'notes': 'fixture'})
         self.cr.execute('UPDATE gt_cw_config SET tolerance_enabled=true, minimum_weight_per_piece=9, maximum_weight_per_piece=11 WHERE id=%s', [self.config.id])
         self.env.invalidate_all()
         p, m, l = self.movement(100, 800)

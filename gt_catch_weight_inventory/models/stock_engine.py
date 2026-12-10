@@ -22,6 +22,8 @@ IDENTITY = {'product_id', 'quantity', 'uom_id', 'company_id', 'location_id',
             'result_package_id', 'owner_id', 'move_id', 'picking_id', 'quant_id'}
 AUDIT = {'cw_actual_weight_kg', 'cw_measured_by_id', 'cw_measured_at', 'cw_ledger_id'}
 INPUT = {'cw_actual_weight', 'cw_weight_uom_id', 'cw_measurement_note'}
+DERIVED = {'cw_enabled', 'cw_measurement_state', 'cw_expected_weight_kg', 'cw_weight_variance_kg',
+           'cw_weight_variance_percent', 'cw_average_weight_per_piece'}
 
 
 @contextmanager
@@ -76,7 +78,7 @@ class StockEngine(models.AbstractModel):
                 or move.is_inventory or move.is_scrap or move.origin_returned_move_id
                 or move.move_orig_ids or move.move_dest_ids
                 or line.picking_id.backorder_id or line.picking_id.return_id
-                or line.product_id.tracking != 'none' or line.lot_id or line.lot_name
+                or line.product_id.tracking or line.lot_id or line.lot_name
                 or line.package_id or line.result_package_id or line.owner_id
                 or line.picking_id.owner_id):
             raise ValidationError(_('This catch-weight route or stock dimension is unsupported in Phase 2.'))
@@ -152,6 +154,8 @@ class StockEngine(models.AbstractModel):
             key = (line.company_id.id, line.product_id.id, internal.id)
             previous = sum(d for k, d in batch_deltas if k == key)
             pieces += previous
+            if pieces < 0 or bool(pieces) != bool(before):
+                raise ValidationError(_('Existing pieces and actual weight require reconciliation.'))
             if direction < 0:
                 if before <= 0 or pieces <= 0 or values['piece_quantity'] > pieces or actual > before:
                     raise ValidationError(_('Insufficient pieces or actual weight for this exact stock identity.'))
@@ -249,7 +253,7 @@ class StockMoveLine(models.Model):
     def create(self, vals_list):
         with self.env.cr.savepoint():
             for vals in vals_list:
-                if AUDIT & vals.keys():
+                if (AUDIT | DERIVED) & vals.keys():
                     raise AccessError(_('Measurement audit fields are server controlled.'))
                 if 'cw_actual_weight' in vals:
                     number(vals['cw_actual_weight'])
@@ -266,7 +270,7 @@ class StockMoveLine(models.Model):
             return lines
 
     def write(self, vals):
-        if AUDIT & vals.keys():
+        if (AUDIT | DERIVED) & vals.keys():
             raise AccessError(_('Measurement audit fields are server controlled.'))
         if 'cw_actual_weight' in vals:
             number(vals['cw_actual_weight'])
@@ -350,7 +354,9 @@ class StockMove(models.Model):
                      'quantity', 'product_uom_qty', 'move_line_ids', 'picking_id'}
         if sensitive & vals.keys() and not _MOVE_SCOPE.get():
             for move in self:
-                if self.env['gt.cw.engine']._configs(move.product_id, move.company_id):
+                if (move.move_line_ids.cw_ledger_id or self.env['gt.cw.engine']._configs(
+                        move.product_id | self.env['product.product'].browse(vals.get('product_id', [])),
+                        move.company_id | self.env['res.company'].browse(vals.get('company_id', [])))):
                     if move.state == 'done' or vals.get('state') == 'done':
                         raise ValidationError(_('Completed catch-weight moves require the verified completion engine.'))
         return super().write(vals)
@@ -359,34 +365,38 @@ class StockMove(models.Model):
 class StockQuant(models.Model):
     _inherit = 'stock.quant'
 
-    def _cw_guard(self, products):
-        if not _QUANT_SCOPE.get() and self.env['gt.cw.engine']._configs(products):
+    def _cw_guard(self, products, companies=None):
+        if not _QUANT_SCOPE.get() and self.env['gt.cw.engine']._configs(products, companies):
             raise ValidationError(_('Direct catch-weight stock mutation is unsupported; use a measured receipt or delivery.'))
 
     @api.model_create_multi
     def create(self, vals_list):
-        products = self.env['product.product'].browse([v.get('product_id') or self.env.context.get('default_product_id')
-                    for v in vals_list if v.get('product_id') or self.env.context.get('default_product_id')])
-        # Reservation-only creation of zero quants remains standard behavior.
-        if any(v.get('quantity', self.env.context.get('default_quantity', 0)) or
-               {'inventory_quantity', 'inventory_quantity_auto_apply'} & v.keys() for v in vals_list):
-            self._cw_guard(products)
+        for vals in vals_list:
+            product = self.env['product.product'].browse(vals.get('product_id') or self.env.context.get('default_product_id'))
+            location = self.env['stock.location'].browse(vals.get('location_id') or self.env.context.get('default_location_id'))
+            if (vals.get('quantity', self.env.context.get('default_quantity', 0)) or
+                    {'inventory_quantity', 'inventory_quantity_auto_apply'} & vals.keys()):
+                self._cw_guard(product, location.company_id or self.env.companies)
         return super().create(vals_list)
 
     def write(self, vals):
         if {'quantity', 'product_id', 'location_id', 'lot_id', 'package_id', 'owner_id',
             'inventory_quantity', 'inventory_quantity_auto_apply'} & vals.keys():
-            self._cw_guard(self.product_id | self.env['product.product'].browse(vals.get('product_id', [])))
+            for quant in self:
+                companies = quant.company_id | self.env['stock.location'].browse(vals.get('location_id', [])).company_id
+                quant._cw_guard(quant.product_id | self.env['product.product'].browse(vals.get('product_id', [])),
+                                companies or self.env.companies)
         return super().write(vals)
 
     def unlink(self):
-        self.filtered(lambda q: q.quantity)._cw_guard(self.filtered(lambda q: q.quantity).product_id)
+        for quant in self.filtered(lambda q: q.quantity):
+            quant._cw_guard(quant.product_id, quant.company_id or self.env.companies)
         return super().unlink()
 
     def _update_available_quantity(self, product_id, location_id, quantity=False, reserved_quantity=False,
                                    lot_id=None, package_id=None, owner_id=None, in_date=None):
         if quantity:
-            self._cw_guard(product_id)
+            self._cw_guard(product_id, location_id.company_id or self.env.companies)
         return super()._update_available_quantity(product_id, location_id, quantity, reserved_quantity,
                                                   lot_id, package_id, owner_id, in_date)
 
@@ -415,6 +425,10 @@ class StockPicking(models.Model):
             picking.cw_total_expected_kg = float(sum((canonical(l.cw_expected_weight_kg) for l in lines), Decimal(0)))
             picking.cw_total_actual_kg = float(sum((canonical(l.cw_actual_weight_kg) for l in measured), Decimal(0)))
             picking.cw_total_variance_kg = float(sum((canonical(l.cw_weight_variance_kg) for l in measured), Decimal(0)))
+
+    def button_validate(self):
+        with self.env.cr.savepoint():
+            return super().button_validate()
 
     def _action_done(self):
         with self.env.cr.savepoint():
