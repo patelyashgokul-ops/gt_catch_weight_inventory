@@ -1,0 +1,15 @@
+<odoo>
+    <record id="view_product_cw_foundation" model="ir.ui.view">
+        <field name="name">product.template.catch.weight.foundation</field>
+        <field name="model">product.template</field>
+        <field name="inherit_id" ref="product.product_template_form_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//notebook" position="inside">
+                <page string="Catch-Weight" name="catch_weight" groups="gt_catch_weight_inventory.group_cw_operator,gt_catch_weight_inventory.group_cw_auditor">
+                    <p>Configure catch weight independently for each company and product variant. Nominal weight is an estimate; actual weight must be measured. Operational activation requires opening measurements and the verified stock engine in later phases.</p>
+                    <button name="action_cw_configurations" type="object" string="Company Catch-Weight Configuration" class="oe_highlight"/>
+                </page>
+            </xpath>
+        </field>
+    </record>
+</odoo>

@@ -1,0 +1,114 @@
+import uuid
+
+from odoo import _, api, fields, models
+from odoo.exceptions import AccessError, ValidationError
+
+from .weight import number
+
+
+class ProtectedWeightRecord(models.AbstractModel):
+    _name = 'gt.cw.protected'
+    _description = 'Protected Weight Foundation'
+    _check_company_auto = True
+
+    company_id = fields.Many2one('res.company', required=True, index=True, ondelete='restrict')
+    product_id = fields.Many2one('product.product', required=True, check_company=True, index=True, ondelete='restrict')
+    lot_id = fields.Many2one('stock.lot', check_company=True, ondelete='restrict', index=True)
+    weight_kg = fields.Float('Actual Weight (KG)', required=True, digits=(24, 9))
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        # Deliberately unconditional, including sudo; no context or RPC bypass.
+        raise AccessError(_("Weight records can only be posted by the future verified stock engine."))
+
+    def write(self, vals):
+        raise AccessError(_("Direct weight record modification is forbidden."))
+
+    def unlink(self):
+        raise AccessError(_("Weight records are protected historical inventory data."))
+
+    @api.constrains('company_id', 'product_id', 'lot_id', 'weight_kg')
+    def _check_identity(self):
+        for record in self:
+            number(record.weight_kg, zero=record._name == 'gt.cw.balance')
+            if record.lot_id and record.lot_id.product_id != record.product_id:
+                raise ValidationError(_("Lot must belong to the balance or ledger product."))
+            if record.product_id.company_id and record.product_id.company_id != record.company_id:
+                raise ValidationError(_("Product and weight record company must match."))
+
+
+class CatchWeightBalance(models.Model):
+    _name = 'gt.cw.balance'
+    _description = 'Catch-Weight Balance (Read Only Foundation)'
+    _inherit = 'gt.cw.protected'
+    _rec_name = 'product_id'
+
+    location_id = fields.Many2one('stock.location', required=True, check_company=True, ondelete='restrict', index=True)
+    package_id = fields.Many2one('stock.package', check_company=True, ondelete='restrict', index=True)
+    piece_quantity = fields.Float('Standard Pieces', compute='_compute_piece_quantity', compute_sudo=False,
+                                  help='Live sum of standard company-owned quants for this exact identity. Not a second piece inventory.')
+    last_movement_date = fields.Datetime()
+    last_ledger_id = fields.Many2one('gt.cw.ledger', check_company=True, ondelete='restrict')
+    reconciliation_status = fields.Selection([('pending', 'Pending'), ('matched', 'Matched'), ('exception', 'Exception')],
+                                              default='pending', required=True)
+
+    _identity_unique = models.Constraint(
+        'UNIQUE NULLS NOT DISTINCT(company_id, product_id, location_id, lot_id, package_id)',
+        'A weight balance already exists for this exact stock identity.')
+    _weight_nonnegative = models.Constraint("CHECK(weight_kg >= 0 AND weight_kg < 'Infinity'::float8)", 'Balance must be finite and nonnegative.')
+
+    def _compute_piece_quantity(self):
+        # Exact matching: no descendants, no other owners, no nullable-dimension fallback.
+        for record in self:
+            quants = self.env['stock.quant'].search([
+                ('company_id', '=', record.company_id.id), ('product_id', '=', record.product_id.id),
+                ('location_id', '=', record.location_id.id), ('lot_id', '=', record.lot_id.id),
+                ('package_id', '=', record.package_id.id), ('owner_id', '=', False)])
+            record.piece_quantity = sum(quants.mapped('quantity'))
+
+    @api.constrains('location_id', 'company_id', 'package_id')
+    def _check_location(self):
+        for record in self:
+            if record.location_id.company_id != record.company_id or record.location_id.usage != 'internal':
+                raise ValidationError(_("Weight balances require a company-specific internal location."))
+
+
+class CatchWeightLedger(models.Model):
+    _name = 'gt.cw.ledger'
+    _description = 'Catch-Weight Transaction Ledger (Read Only Foundation)'
+    _inherit = 'gt.cw.protected'
+    _rec_name = 'transaction_uid'
+    _order = 'transaction_date desc, id desc'
+
+    transaction_uid = fields.Char(required=True, default=lambda self: str(uuid.uuid4()), copy=False, index=True)
+    event_key = fields.Char(required=True, copy=False, index=True, help='Future engine-generated idempotency key, unique per posting event.')
+    location_id = fields.Many2one('stock.location', required=True, check_company=True, ondelete='restrict')
+    location_dest_id = fields.Many2one('stock.location', required=True, check_company=True, ondelete='restrict')
+    package_id = fields.Many2one('stock.package', check_company=True, ondelete='restrict')
+    result_package_id = fields.Many2one('stock.package', check_company=True, ondelete='restrict')
+    move_id = fields.Many2one('stock.move', check_company=True, ondelete='restrict', index=True)
+    move_line_id = fields.Many2one('stock.move.line', check_company=True, ondelete='restrict', index=True)
+    picking_id = fields.Many2one('stock.picking', check_company=True, ondelete='restrict', index=True)
+    transaction_type = fields.Selection([(key, label) for key, label in [
+        ('opening', 'Opening Balance'), ('receipt', 'Receipt'), ('delivery', 'Delivery'),
+        ('internal', 'Internal Transfer'), ('customer_return', 'Customer Return'), ('vendor_return', 'Vendor Return'),
+        ('scrap', 'Scrap'), ('inventory', 'Inventory Adjustment'), ('correction', 'Weight Correction')]], required=True)
+    piece_quantity = fields.Float('Executed Pieces Snapshot', required=True, digits=(24, 9))
+    original_measurement = fields.Float(required=True, digits=(24, 9))
+    original_uom_id = fields.Many2one('uom.uom', required=True, ondelete='restrict')
+    user_id = fields.Many2one('res.users', required=True, ondelete='restrict')
+    transaction_date = fields.Datetime(required=True, default=fields.Datetime.now, index=True)
+    source_reference = fields.Char()
+    reversal_of_id = fields.Many2one('gt.cw.ledger', check_company=True, ondelete='restrict')
+    reason = fields.Text()
+
+    _transaction_unique = models.Constraint('UNIQUE(transaction_uid)', 'Transaction identifier must be unique.')
+    _event_unique = models.Constraint('UNIQUE(event_key)', 'This weight event has already been posted.')
+    _weight_positive = models.Constraint("CHECK(weight_kg > 0 AND weight_kg < 'Infinity'::float8)", 'Ledger weight must be finite and positive.')
+
+    @api.constrains('piece_quantity', 'original_measurement', 'original_uom_id')
+    def _check_measurement(self):
+        for record in self:
+            self.env['gt.cw.weight']._check_pieces(record.piece_quantity)
+            number(record.original_measurement)
+            self.env['gt.cw.weight']._unit_factor(record.original_uom_id)
