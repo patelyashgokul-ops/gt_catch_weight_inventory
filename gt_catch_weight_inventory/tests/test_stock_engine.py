@@ -100,6 +100,10 @@ class TestStockEngine(CatchWeightCase):
         self.assertEqual(l.cw_measured_by_id, self.operator)
         self.assertFalse(p.cw_measurements_incomplete)
         self.assert_weight(p.cw_total_actual_kg, 453.59237)
+        p.button_validate()
+        self.assertEqual(l.cw_ledger_id.original_uom_id, self.lb)
+        self.assertEqual(l.cw_ledger_id.original_measurement, 1000)
+        self.assert_weight(l.cw_ledger_id.weight_kg, 453.59237)
         with self.assertRaises(AccessError):
             l.with_user(self.operator).write({'cw_actual_weight_kg': 999})
 
@@ -256,6 +260,10 @@ class TestStockEngine(CatchWeightCase):
         p, m, l = self.movement()
         p.button_validate()
         self.assertEqual(self.pieces(), 100)
+        self.assertFalse(self.balance())
+        delivery, unused, unused_line = self.movement(30, delivery=True)
+        delivery.button_validate()
+        self.assertEqual(self.pieces(), 70)
         self.assertFalse(self.balance())
         with self.assertRaises(ValidationError):
             self.config.with_context(test_mode=True, force_weight_posting=True).write({'state': 'active'})

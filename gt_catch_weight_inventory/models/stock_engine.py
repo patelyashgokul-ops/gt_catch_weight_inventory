@@ -326,6 +326,8 @@ class StockMoveLine(models.Model):
             number(vals['cw_actual_weight'])
         with self.env.cr.savepoint():
             for line in self:
+                if line.cw_enabled and vals.get('state') == 'done':
+                    raise ValidationError(_('Use the stock completion engine rather than writing a done line state.'))
                 if (line.cw_ledger_id or (line.cw_enabled and line.state == 'done')) and (IDENTITY | INPUT | {'state'}) & vals.keys():
                     raise ValidationError(_('Completed catch-weight measurements and movement identities are immutable.'))
             if INPUT & vals.keys():
