@@ -37,6 +37,12 @@ def canonical(value):
     return Decimal(str(value)).quantize(KG_QUANTUM, rounding=ROUND_HALF_UP)
 
 
+class CatchWeightProduct(models.Model):
+    _inherit = 'product.product'
+
+    cw_config_ids = fields.One2many('gt.cw.config', 'product_id')
+
+
 class StockEngine(models.AbstractModel):
     _name = 'gt.cw.engine'
     _description = 'Private Catch-Weight Stock Engine'

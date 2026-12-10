@@ -1,0 +1,78 @@
+<?xml version='1.0' encoding='utf-8'?>
+<odoo>
+  <record id="view_cw_stock_line_operations" model="ir.ui.view">
+    <field name="name">stock.move.line.catch.weight.operations</field>
+    <field name="model">stock.move.line</field>
+    <field name="inherit_id" ref="stock.view_stock_move_line_operation_tree"/>
+    <field name="arch" type="xml">
+      <xpath expr="//field[@name='quantity']" position="after">
+        <field name="cw_enabled" column_invisible="True"/>
+        <field name="cw_expected_weight_kg" invisible="not cw_enabled" readonly="1" optional="show"/>
+        <field name="cw_actual_weight" invisible="not cw_enabled" readonly="state in ('done', 'cancel') or cw_measurement_state == 'posted'" groups="gt_catch_weight_inventory.group_cw_operator" optional="show"/>
+        <field name="cw_weight_uom_id" invisible="not cw_enabled" readonly="state in ('done', 'cancel') or cw_measurement_state == 'posted'" groups="gt_catch_weight_inventory.group_cw_operator" domain="[('id', 'in', [%(uom.product_uom_kgm)d, %(uom.product_uom_lb)d])]" context="{'active_test': False}" options="{'no_create': True}" optional="show"/>
+        <field name="cw_actual_weight_kg" invisible="not cw_enabled" readonly="1" optional="show"/>
+        <field name="cw_weight_variance_kg" invisible="not cw_enabled" readonly="1" optional="show"/>
+        <field name="cw_measurement_state" invisible="not cw_enabled" readonly="1" optional="show"/>
+      </xpath>
+    </field>
+  </record>
+  <record id="view_cw_stock_line_history" model="ir.ui.view">
+    <field name="name">stock.move.line.catch.weight.history</field>
+    <field name="model">stock.move.line</field>
+    <field name="inherit_id" ref="stock.view_move_line_tree_detailed"/>
+    <field name="arch" type="xml">
+      <xpath expr="//field[@name='quantity']" position="after">
+        <field name="cw_enabled" column_invisible="True"/>
+        <field name="cw_expected_weight_kg" invisible="not cw_enabled" readonly="1" optional="show"/>
+        <field name="cw_actual_weight" invisible="not cw_enabled" readonly="state in ('done', 'cancel') or cw_measurement_state == 'posted'" groups="gt_catch_weight_inventory.group_cw_operator" optional="show"/>
+        <field name="cw_weight_uom_id" invisible="not cw_enabled" readonly="state in ('done', 'cancel') or cw_measurement_state == 'posted'" groups="gt_catch_weight_inventory.group_cw_operator" domain="[('id', 'in', [%(uom.product_uom_kgm)d, %(uom.product_uom_lb)d])]" context="{'active_test': False}" options="{'no_create': True}" optional="show"/>
+        <field name="cw_actual_weight_kg" invisible="not cw_enabled" readonly="1" optional="show"/>
+        <field name="cw_weight_variance_kg" invisible="not cw_enabled" readonly="1" optional="show"/>
+        <field name="cw_measurement_state" invisible="not cw_enabled" readonly="1" optional="show"/>
+      </xpath>
+    </field>
+  </record>
+  <record id="view_cw_stock_line_form" model="ir.ui.view">
+    <field name="name">stock.move.line.catch.weight.form</field>
+    <field name="model">stock.move.line</field>
+    <field name="inherit_id" ref="stock.view_move_line_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//sheet" position="inside">
+        <group string="Catch-Weight" invisible="not cw_enabled">
+          <field name="cw_enabled" invisible="1"/>
+          <field name="cw_expected_weight_kg" invisible="not cw_enabled" readonly="1"/>
+          <field name="cw_actual_weight" invisible="not cw_enabled" readonly="state in ('done', 'cancel') or cw_measurement_state == 'posted'" groups="gt_catch_weight_inventory.group_cw_operator"/>
+          <field name="cw_weight_uom_id" invisible="not cw_enabled" readonly="state in ('done', 'cancel') or cw_measurement_state == 'posted'" groups="gt_catch_weight_inventory.group_cw_operator" domain="[('id', 'in', [%(uom.product_uom_kgm)d, %(uom.product_uom_lb)d])]" context="{'active_test': False}" options="{'no_create': True}"/>
+          <field name="cw_actual_weight_kg" invisible="not cw_enabled" readonly="1"/>
+          <field name="cw_weight_variance_kg" invisible="not cw_enabled" readonly="1"/>
+          <field name="cw_measurement_state" invisible="not cw_enabled" readonly="1"/>
+          <field name="cw_average_weight_per_piece" readonly="state in ('done', 'cancel')"/>
+          <field name="cw_weight_variance_percent" readonly="state in ('done', 'cancel')"/>
+          <field name="cw_measured_by_id" readonly="state in ('done', 'cancel')"/>
+          <field name="cw_measured_at" readonly="state in ('done', 'cancel')"/>
+          <field name="cw_measurement_note" readonly="state in ('done', 'cancel')"/>
+        </group>
+      </xpath>
+    </field>
+  </record>
+  <record id="view_cw_picking_summary" model="ir.ui.view">
+    <field name="name">stock.picking.catch.weight.summary</field>
+    <field name="model">stock.picking</field>
+    <field name="inherit_id" ref="stock.view_picking_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//sheet" position="inside">
+        <field name="cw_line_count" invisible="1"/>
+        <group string="Catch-Weight (KG)" invisible="not cw_line_count">
+          <field name="cw_line_count" readonly="1"/>
+          <field name="cw_measured_count" readonly="1"/>
+          <field name="cw_missing_count" readonly="1"/>
+          <field name="cw_total_expected_kg" readonly="1"/>
+          <field name="cw_total_actual_kg" readonly="1"/>
+          <field name="cw_total_variance_kg" readonly="1"/>
+          <field name="cw_measurements_incomplete" readonly="1"/>
+          <div class="alert alert-warning" invisible="not cw_measurements_incomplete">Incomplete measurements: totals include measured lines only. This transfer is not ready for validation.</div>
+        </group>
+      </xpath>
+    </field>
+  </record>
+</odoo>
