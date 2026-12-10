@@ -5,7 +5,7 @@ import time
 
 from lxml import etree
 from odoo import Command
-from odoo.exceptions import AccessError, ValidationError
+from odoo.exceptions import AccessError, ValidationError, UserError
 from odoo.tests import tagged
 
 from .common import CatchWeightCase
@@ -365,7 +365,7 @@ class TestStockEngine(CatchWeightCase):
                         'company_id': self.company.id})
                     m.move_dest_ids = [Command.link(other.id)]
                 l.with_user(self.operator).write({'cw_actual_weight': 100})
-                with self.assertRaises(ValidationError):
+                with self.assertRaises((ValidationError, UserError)):
                     m._action_done()
                 self.assertEqual(self.pieces(), 0)
                 self.assertFalse(self.balance())

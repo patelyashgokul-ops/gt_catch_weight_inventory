@@ -18,6 +18,7 @@ from .weight import KG_QUANTUM, number
 _QUANT_SCOPE = ContextVar('cw_quant_scope', default=False)
 _MOVE_SCOPE = ContextVar('cw_move_scope', default=False)
 _POST_BATCH = ContextVar('cw_post_batch', default=None)
+_LOT_ASSIGNMENT = ContextVar('cw_lot_assignment', default=False)
 IDENTITY = {'product_id', 'quantity', 'uom_id', 'company_id', 'location_id',
             'location_dest_id', 'lot_id', 'lot_name', 'package_id',
             'result_package_id', 'owner_id', 'move_id', 'picking_id', 'quant_id', 'cw_original_ledger_id'}
@@ -75,6 +76,8 @@ class StockEngine(models.AbstractModel):
         if not _MOVE_SCOPE.get():
             raise ValidationError(_('Complete catch-weight lines through their stock move or picking; direct line execution is unsupported.'))
         move = line.move_id
+        if 'pos_order_id' in line.picking_id._fields and line.picking_id.pos_order_id:
+            raise ValidationError(_('POS catch-weight integration is unsupported.'))
         if move and (move.product_id != line.product_id or move.company_id != line.company_id
                      or move.picking_id != line.picking_id):
             raise ValidationError(_('Catch-weight line product, company and picking must match its stock move.'))
@@ -488,7 +491,13 @@ class StockMoveLine(models.Model):
                     line._cw_clear_measurements()
                 if 'cw_weight_uom_id' in vals and 'cw_actual_weight' not in vals and line.cw_measured_at:
                     raise ValidationError(_('Re-enter the independent measurement when changing its original unit.'))
-            result = super().write(vals)
+            if _POST_BATCH.get() and set(vals) == {'lot_id'}:
+                # Standard lot assignment updates reservations before storing the
+                # final lot. These are not physical completion synchronizations.
+                with completion_scope(_LOT_ASSIGNMENT):
+                    result = super().write(vals)
+            else:
+                result = super().write(vals)
             if 'cw_actual_weight' in vals:
                 self._cw_capture(vals)
             return result
@@ -523,7 +532,7 @@ class StockMoveLine(models.Model):
 
     def _synchronize_quant(self, quantity, location, action='available', in_date=False, **quants_value):
         batch = _POST_BATCH.get()
-        if batch and not batch['posted']:
+        if batch and not batch['posted'] and not _LOT_ASSIGNMENT.get():
             self.env['gt.cw.engine']._post(batch['lines'], batch['configs'])
             batch['posted'] = True
         return super()._synchronize_quant(quantity, location, action=action, in_date=in_date, **quants_value)

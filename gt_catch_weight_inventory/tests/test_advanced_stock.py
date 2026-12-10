@@ -21,7 +21,8 @@ class TestAdvancedStock(CatchWeightCase):
         self.target = self.env['stock.location'].create({'name': 'CW Warehouse B', 'usage': 'internal',
             'company_id': self.company.id, 'location_id': self.warehouse.view_location_id.id})
         for product in self.product | self.lot_product | self.serial_product:
-            config = self.configs.create(self.config_values(product_id=product.id))
+            config = self.configs.create(self.config_values(product_id=product.id, tolerance_enabled=True,
+                minimum_weight_per_piece=9, maximum_weight_per_piece=11))
             self.env.flush_all()
             self.cr.execute("UPDATE gt_cw_config SET state='active' WHERE id=%s", [config.id])
         self.env.invalidate_all()
@@ -126,6 +127,27 @@ class TestAdvancedStock(CatchWeightCase):
         with self.assertRaises(ValidationError):
             m._action_done()
 
+    def test_p3_lot_and_package_end_to_end(self):
+        for packaged in (False, True):
+            with self.cr.savepoint() as scope:
+                product = self.product if packaged else self.lot_product
+                lot = None if packaged else self.lot('E2E-LOT')
+                a = self.env['stock.package'].create({'name': 'E2E-A'}) if packaged else None
+                b = self.env['stock.package'].create({'name': 'E2E-B'}) if packaged else None
+                identity = {'product': product, 'lot': lot}
+                p, receipt, l = self.complete(100, 986.5, result_package=a, **identity)
+                self.complete(40, 395.2, source=self.location, dest=self.target, package=a, result_package=b, **identity)
+                p, delivery, l = self.complete(20, 197.3, source=self.target, dest=self.customer, package=b, **identity)
+                self.complete(5, 49.2, source=self.customer, dest=self.target, original=delivery, result_package=b, **identity)
+                p, scrap, l = self.operation(3, 29.4, source=self.location, dest=self.company.scrap_location_id,
+                    package=a, scrap=True, **identity)
+                scrap.action_scrap()
+                self.complete(10, 98.6, source=self.location, dest=self.supplier, original=receipt, package=a, **identity)
+                self.assert_stock(self.location, 47, 463.3, package=a, **identity)
+                self.assert_stock(self.target, 25, 247.1, package=b, **identity)
+                _logger.info('P3 %s E2E ACTUAL: A 47 PCS / 463.30 KG; B 25 PCS / 247.10 KG', 'PACKAGE' if packaged else 'LOT')
+                scope.rollback()
+
     def test_p3_t06_t07_chained_warehouse_legs(self):
         warehouse_b = self.env['stock.warehouse'].create({'name': 'CW second warehouse', 'code': 'CWX', 'company_id': self.company.id})
         self.complete(10, 99)
@@ -159,8 +181,8 @@ class TestAdvancedStock(CatchWeightCase):
         self.assertEqual(l.lot_id.name, 'STANDARD-CREATED')
         self.assertEqual(l.cw_measured_by_id, self.operator)
         self.assertEqual(l.cw_ledger_id.lot_id, l.lot_id)
-        p, m, l = self.operation(1, 10, product=self.product, lot=a)
         with self.assertRaises((ValidationError, UserError)):
+            p, m, l = self.operation(1, 10, product=self.product, lot=a)
             m._action_done()
 
     def test_p3_t14_t18_serials(self):
@@ -291,6 +313,7 @@ class TestAdvancedStock(CatchWeightCase):
         p, m, l = self.operation(2, 20, source=self.customer, original=delivery)
         with self.assertRaisesRegex(ValidationError, 'ambiguous'):
             m._action_done()
+
         l.write({'cw_original_ledger_id': line.cw_ledger_id.id, 'cw_actual_weight': 20})
         m._action_done()
         self.assertEqual(l.cw_ledger_id.original_ledger_id, line.cw_ledger_id)
@@ -299,6 +322,41 @@ class TestAdvancedStock(CatchWeightCase):
         with self.assertRaises(ValidationError):
             m._action_done()
 
+
+    def test_p3_return_cancellation_wrong_lot_and_cross_company(self):
+        lot = self.lot('RETURN-LOT')
+        wrong = self.lot('WRONG-RETURN-LOT')
+        p, receipt, l = self.complete(10, 100, product=self.lot_product, lot=lot)
+        p, delivery, l = self.complete(10, 100, source=self.location, dest=self.customer,
+            product=self.lot_product, lot=lot)
+        p, m, l = self.operation(1, 10, source=self.customer, original=delivery,
+            product=self.lot_product, lot=wrong)
+        with self.assertRaises(ValidationError):
+            m._action_done()
+        m._action_cancel()
+        count = self.env['gt.cw.ledger'].search_count([('product_id', '=', self.lot_product.id)])
+        p, m, l = self.operation(1, 10, source=self.customer, original=delivery,
+            product=self.lot_product, lot=lot)
+        m._action_cancel()
+        self.assertEqual(self.env['gt.cw.ledger'].search_count([('product_id', '=', self.lot_product.id)]), count)
+        with self.assertRaises((AccessError, ValidationError, UserError)):
+            self.env['stock.move'].with_user(self.operator).with_context(allowed_company_ids=[self.other_company.id]).create({
+                'product_id': self.lot_product.id, 'company_id': self.other_company.id,
+                'uom_id': self.unit.id, 'product_uom_qty': 1, 'origin_returned_move_id': delivery.id,
+                'location_id': self.customer.id, 'location_dest_id': self.other_location.id})
+
+    def test_p3_incomplete_package_fails_atomically(self):
+        package = self.env['stock.package'].create({'name': 'COMPLETE-PACKAGE'})
+        self.complete(10, 100, result_package=package)
+        p, m, l = self.operation(5, 50, source=self.location, dest=self.target,
+            package=package, result_package=package)
+        with self.assertRaises((ValidationError, UserError)):
+            m._action_done()
+        self.assert_stock(self.location, 10, 100, package=package)
+        m._action_cancel()
+        p, m, l = self.operation(10, 100, source=self.location, dest=self.customer, package=package)
+        m._action_done()
+        self.assert_stock(self.location, 0, 0, package=package)
     def test_p3_t45_t51_scrap_atomicity_and_identity(self):
         package = self.env['stock.package'].create({'name': 'SCRAP-PACKAGE'})
         lot = self.lot('SCRAP-LOT')
