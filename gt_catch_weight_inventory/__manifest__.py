@@ -10,9 +10,10 @@
     'currency': 'USD',
     'summary': 'Advanced measured stock operations; production activation disabled',
     'description': '''Phase 3 transactional engine for independently measured
-receipt and delivery weights, immutable history and protected canonical balances.
+receipts, deliveries, internal transfers, lots, serials, packages, strict returns,
+backorders and scrap, with immutable history and protected canonical balances.
 Production activation remains disabled pending measured opening balances,
-reconciliation and exception workflows. Automatic push routes and transit remain unsupported.
+reconciliation and exception workflows. Transparent push routes and transit remain unsupported.
 Standard Odoo remains authoritative for pieces, reservations and valuation.''',
     'depends': ['stock', 'mail'],
     'data': ['security/cw_security.xml', 'security/ir.access.csv',

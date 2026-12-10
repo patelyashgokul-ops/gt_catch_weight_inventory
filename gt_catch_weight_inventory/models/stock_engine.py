@@ -143,7 +143,7 @@ class StockEngine(models.AbstractModel):
                 if not (package == line.package_id == line.result_package_id and package.location_id == source):
                     raise ValidationError(_('Package location does not match the executed stock identity.'))
         if line.uom_id != line.product_id.uom_id:
-            raise ValidationError(_('Phase 2 execution requires the product inventory Units UoM.'))
+            raise ValidationError(_('Catch-weight execution requires the product inventory Units UoM.'))
         pieces = line._cw_pieces()
         if line.product_id.tracking == 'serial' and pieces != 1:
             raise ValidationError(_('Each serial requires exactly one piece and its own independent measurement.'))
@@ -158,7 +158,7 @@ class StockEngine(models.AbstractModel):
             raise ValidationError(_('Canonical weight does not match the original measurement.'))
         if config.tolerance_enabled and not self.env['gt.cw.weight']._within_tolerance(
                 kg, pieces, config.minimum_weight_per_piece, config.maximum_weight_per_piece):
-            raise ValidationError(_('Measured weight is outside tolerance; approvals are unavailable in Phase 2.'))
+            raise ValidationError(_('Measured weight is outside tolerance; exception approvals require a future workflow.'))
         nominal = canonical(config.nominal_weight_per_piece)
         expected = canonical(nominal * pieces)
         return dict(company_id=line.company_id.id, product_id=line.product_id.id,
@@ -169,6 +169,7 @@ class StockEngine(models.AbstractModel):
                     lot_name_snapshot=lot.name or '', source_package_snapshot=line.package_id.name or '',
                     destination_package_snapshot=line.result_package_id.name or '',
                     scrap_move_id=move.id if kind == 'scrap' else False,
+                    reason=line.cw_measurement_note or (', '.join(move.scrap_reason_tag_ids.mapped('name')) if kind == 'scrap' else False),
                     original_measurement=line.cw_actual_weight, original_uom_id=line.cw_weight_uom_id.id,
                     measured_by_id=line.cw_measured_by_id.id, measured_at=line.cw_measured_at,
                     nominal_weight_kg=float(nominal), expected_weight_kg=float(expected),

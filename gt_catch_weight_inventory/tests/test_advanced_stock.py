@@ -1,5 +1,6 @@
 """Phase 3 acceptance through real Odoo stock transactions."""
 import logging
+import time
 from unittest.mock import patch
 
 from lxml import etree
@@ -211,6 +212,7 @@ class TestAdvancedStock(CatchWeightCase):
         p, m, l = self.operation(21, 199, source=self.location, dest=self.customer, product=self.lot_product, lot=a)
         with self.assertRaises(ValidationError):
             m._action_done()
+
         m._action_cancel()
         p, m, l = self.complete(2, 20, product=self.lot_product, lot_name='STANDARD-CREATED')
         self.assertEqual(l.lot_id.name, 'STANDARD-CREATED')
@@ -219,6 +221,19 @@ class TestAdvancedStock(CatchWeightCase):
         with self.assertRaises((ValidationError, UserError)):
             p, m, l = self.operation(1, 10, product=self.product, lot=a)
             m._action_done()
+
+
+    def test_p3_stock_to_output_cancelled_future(self):
+        self.warehouse.write({'delivery_steps': 'pick_ship'})
+        self.complete(10, 99)
+        p, move, line = self.complete(10, 99, source=self.location, dest=self.warehouse.wh_output_stock_loc_id)
+        future = move.move_dest_ids.filtered(lambda m: m.state not in ('done', 'cancel'))
+        self.assertEqual(len(future), 1)
+        self.assertFalse(future.move_line_ids.cw_measured_at)
+        future._action_cancel()
+        self.assert_stock(self.warehouse.wh_output_stock_loc_id, 10, 99)
+        self.assertFalse(future.move_line_ids.cw_ledger_id)
+        self.assertEqual(self.env['gt.cw.ledger'].search_count([('product_id', '=', self.product.id)]), 2)
 
     def test_p3_t14_t18_serials(self):
         a = self.lot('SERIAL-1', self.serial_product)
@@ -451,4 +466,59 @@ class TestAdvancedStock(CatchWeightCase):
                 arch = etree.fromstring(self.env['stock.move.line'].with_user(user).get_view(
                     self.env.ref(xmlid).id, kind)['arch'])
                 self.assertTrue(arch.xpath("//field[@name='cw_actual_weight_kg']"))
+                self.assertTrue(arch.xpath("//field[@name='cw_original_ledger_id']"))
+            scrap = etree.fromstring(self.env['stock.move'].with_user(user).get_view(
+                self.env.ref('stock.view_scrap_move_form').id, 'form')['arch'])
+            self.assertTrue(scrap.xpath("//field[@name='cw_actual_weight_kg']"))
+
+    def test_p3_foreign_package_and_public_posting_access(self):
+        foreign_package = self.env['stock.package'].create({'name': 'FOREIGN-PACKAGE'})
+        foreign_picking = self.env['stock.picking'].with_company(self.other_company).create({
+            'company_id': self.other_company.id, 'picking_type_id': self.other_warehouse.in_type_id.id,
+            'location_id': self.supplier.id, 'location_dest_id': self.other_location.id})
+        foreign_move = self.env['stock.move'].with_company(self.other_company).create({
+            'picking_id': foreign_picking.id, 'product_id': self.normal_product.id, 'company_id': self.other_company.id,
+            'uom_id': self.unit.id, 'product_uom_qty': 1, 'location_id': self.supplier.id,
+            'location_dest_id': self.other_location.id})
+        foreign_move._action_confirm()
+        foreign_move.quantity = 1
+        foreign_move.picked = True
+        foreign_move.move_line_ids.result_package_id = foreign_package
+        foreign_move._action_done()
+        with self.assertRaises((AccessError, ValidationError, UserError)):
+            p, m, l = self.operation(1, 10, result_package=foreign_package)
+            p.with_user(self.operator).button_validate()
+        stock_user = self.make_user('stock_only_p3', 'stock.group_stock_user', [self.company])
+        p, m, l = self.operation(1, 10)
+        with self.assertRaises(AccessError):
+            p.with_user(stock_user).button_validate()
+        self.assertFalse(l.cw_ledger_id)
+        self.assert_stock(self.location, 0, 0)
+
+    def test_p3_transfer_performance_multiple_products_lots_packages(self):
+        picking = self.env['stock.picking']
+        for i in range(4):
+            package = self.env['stock.package'].create({'name': 'PERF-PALLET-%s' % i})
+            lot = self.lot('PERF-LOT-%s' % i)
+            for product, identity_lot in ((self.product, None), (self.lot_product, lot)):
+                self.complete(1, 10, product=product, lot=identity_lot, result_package=package)
+                p, m, l = self.operation(1, 10, source=self.location, dest=self.target,
+                    product=product, lot=identity_lot, package=package, result_package=package)
+                if not picking:
+                    picking = p
+                else:
+                    m.picking_id = picking
+                    l.picking_id = picking
+                    l.write({'cw_actual_weight': 10})
+        started = time.perf_counter()
+        picking._action_done()
+        elapsed = time.perf_counter() - started
+        events = picking.move_line_ids.cw_ledger_id
+        self.assertEqual(len(events), 8)
+        self.assertEqual(len(events.product_id), 2)
+        self.assertEqual(len(events.package_id), 4)
+        self.assertEqual(len(events.lot_id), 4)
+        self.assertTrue(all(e.transaction_type == 'internal' for e in events))
+        self.assert_weight(sum(events.mapped('destination_weight_after_kg')), 80)
+        _logger.info('P3 PERFORMANCE: 8 transfer lines, 2 CW products, 4 lots, 4 packages: %.6f seconds', elapsed)
 
