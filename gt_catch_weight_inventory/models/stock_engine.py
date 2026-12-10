@@ -1,4 +1,4 @@
-"""Transactional adapters for the deliberately restricted Phase 2 movement scope.
+"""Transactional adapters for measured company-owned stock movements.
 
 Capabilities live in Python execution context, never in client-supplied env.context.
 Only the completion adapter opens a quant mutation scope. No public posting API.
@@ -17,9 +17,10 @@ from .weight import KG_QUANTUM, number
 
 _QUANT_SCOPE = ContextVar('cw_quant_scope', default=False)
 _MOVE_SCOPE = ContextVar('cw_move_scope', default=False)
+_POST_BATCH = ContextVar('cw_post_batch', default=None)
 IDENTITY = {'product_id', 'quantity', 'uom_id', 'company_id', 'location_id',
             'location_dest_id', 'lot_id', 'lot_name', 'package_id',
-            'result_package_id', 'owner_id', 'move_id', 'picking_id', 'quant_id'}
+            'result_package_id', 'owner_id', 'move_id', 'picking_id', 'quant_id', 'cw_original_ledger_id'}
 AUDIT = {'cw_actual_weight_kg', 'cw_measured_by_id', 'cw_measured_at', 'cw_ledger_id'}
 INPUT = {'cw_actual_weight', 'cw_weight_uom_id', 'cw_measurement_note'}
 DERIVED = {'cw_enabled', 'cw_measurement_state', 'cw_expected_weight_kg', 'cw_weight_variance_kg',
@@ -78,33 +79,59 @@ class StockEngine(models.AbstractModel):
             raise ValidationError(_('Catch-weight line product, company and picking must match its stock move.'))
         source, dest = line.location_id, line.location_dest_id
         pair = (source.usage, dest.usage)
-        kind = {('supplier', 'internal'): 'receipt', ('internal', 'customer'): 'delivery'}.get(pair)
-        if (not kind or not move or move.state == 'cancel' or not line.picking_id
-                or move.is_inventory or move.is_scrap or move.origin_returned_move_id
-                or move.move_orig_ids or move.move_dest_ids
-                or line.picking_id.backorder_id or line.picking_id.backorder_ids or line.picking_id.return_id
-                or line.product_id.tracking or line.lot_id or line.lot_name
-                or line.package_id or line.result_package_id or line.owner_id
-                or line.picking_id.owner_id):
-            raise ValidationError(_('This catch-weight route or stock dimension is unsupported in Phase 2.'))
-        if line.picking_id.picking_type_id.code != ('incoming' if kind == 'receipt' else 'outgoing'):
-            raise ValidationError(_('Catch-weight requires an ordinary one-step receipt or delivery.'))
+        kind = {('supplier', 'internal'): 'receipt', ('internal', 'customer'): 'delivery',
+                ('internal', 'internal'): 'internal', ('customer', 'internal'): 'customer_return',
+                ('internal', 'supplier'): 'vendor_return'}.get(pair)
+        if move.is_scrap and pair == ('internal', 'inventory'):
+            kind = 'scrap'
+        if (not kind or not move or move.state == 'cancel' or move.is_inventory
+                or (not line.picking_id and kind != 'scrap') or line.owner_id or line.picking_id.owner_id):
+            raise ValidationError(_('This catch-weight route or owner dimension is unsupported.'))
+        if source == dest:
+            raise ValidationError(_('Same-location catch-weight moves and standalone repacking are unsupported.'))
+        if bool(move.origin_returned_move_id) != (kind in ('customer_return', 'vendor_return')):
+            raise ValidationError(_('Returns require an eligible original completed receipt or delivery.'))
+        if move.is_scrap and kind != 'scrap':
+            raise ValidationError(_('Scrap requires an internal source and inventory scrap destination.'))
+        if kind != 'scrap' and line.picking_id.picking_type_id.code != {
+                'receipt': 'incoming', 'customer_return': 'incoming', 'delivery': 'outgoing',
+                'vendor_return': 'outgoing', 'internal': 'internal'}[kind]:
+            raise ValidationError(_('The operation type does not match the executed catch-weight route.'))
         warehouse = line.picking_id.picking_type_id.warehouse_id
-        if warehouse and ((kind == 'receipt' and warehouse.reception_steps != 'one_step')
-                          or (kind == 'delivery' and warehouse.delivery_steps != 'ship_only')):
-            raise ValidationError(_('Multi-step catch-weight warehouse routes are unsupported in Phase 2.'))
         rule_warehouse = move.warehouse_id or warehouse
         if not dest.warehouse_id:
             rule_warehouse = self.env['stock.warehouse']
         if self.env['stock.rule'].sudo()._get_push_rule(move, dest, move.route_ids, rule_warehouse):
-            raise ValidationError(_('Catch-weight push rules are unsupported in Phase 2.'))
-        internal = dest if kind == 'receipt' else source
-        if internal.company_id != line.company_id or any(
+            raise ValidationError(_('Automatic catch-weight push rules remain unsupported; measure each explicit internal leg.'))
+        internal = dest if kind in ('receipt', 'customer_return') else source
+        if any(loc.company_id != line.company_id for loc in (source, dest) if loc.usage == 'internal') or any(
                 loc.company_id and loc.company_id != line.company_id for loc in (source, dest)):
             raise ValidationError(_('Catch-weight locations must belong to the movement company.'))
+        for record in (source | dest):
+            record.check_access('read')
+        lot = line.lot_id
+        if line.product_id.tracking and not lot:
+            raise ValidationError(_('A final lot or serial identity is required for every measured line.'))
+        if lot:
+            lot.check_access('read')
+            if lot.product_id != line.product_id or (lot.company_id and lot.company_id != line.company_id):
+                raise ValidationError(_('Invalid lot or serial product/company relationship.'))
+        for package, location in ((line.package_id, source), (line.result_package_id, dest)):
+            if not package:
+                continue
+            package.check_access('read')
+            if (package.owner_id or (package.company_id and package.company_id != line.company_id)
+                    or package.parent_package_id or package.child_package_ids or package.package_dest_id):
+                raise ValidationError(_('Package owner, company or nesting is unsupported.'))
+            if package.location_id and package.location_id != location:
+                # A whole package remains at its source until standard quant completion.
+                if not (package == line.package_id == line.result_package_id and package.location_id == source):
+                    raise ValidationError(_('Package location does not match the executed stock identity.'))
         if line.uom_id != line.product_id.uom_id:
             raise ValidationError(_('Phase 2 execution requires the product inventory Units UoM.'))
         pieces = line._cw_pieces()
+        if line.product_id.tracking == 'serial' and pieces != 1:
+            raise ValidationError(_('Each serial requires exactly one piece and its own independent measurement.'))
         if not pieces:
             raise ValidationError(_('A posted catch-weight movement requires positive executed pieces.'))
         if number(line.quantity_product_uom, zero=True) != Decimal(pieces):
@@ -123,6 +150,10 @@ class StockEngine(models.AbstractModel):
                     location_id=source.id, location_dest_id=dest.id, move_id=move.id,
                     move_line_id=line.id, picking_id=line.picking_id.id,
                     transaction_type=kind, piece_quantity=pieces, weight_kg=kg,
+                    lot_id=lot.id, package_id=line.package_id.id, result_package_id=line.result_package_id.id,
+                    lot_name_snapshot=lot.name or '', source_package_snapshot=line.package_id.name or '',
+                    destination_package_snapshot=line.result_package_id.name or '',
+                    scrap_move_id=move.id if kind == 'scrap' else False,
                     original_measurement=line.cw_actual_weight, original_uom_id=line.cw_weight_uom_id.id,
                     measured_by_id=line.cw_measured_by_id.id, measured_at=line.cw_measured_at,
                     nominal_weight_kg=float(nominal), expected_weight_kg=float(expected),
