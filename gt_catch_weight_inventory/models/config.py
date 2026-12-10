@@ -99,11 +99,13 @@ class CatchWeightConfig(models.Model):
         return self.write({'state': 'draft'})
 
     @api.constrains('company_id', 'product_id', 'display_weight_uom_id', 'nominal_weight_per_piece',
-                    'minimum_weight_per_piece', 'maximum_weight_per_piece', 'weight_rounding', 'tolerance_enabled', 'state')
+                    'minimum_weight_per_piece', 'maximum_weight_per_piece', 'weight_rounding', 'tolerance_enabled', 'state', 'active')
     def _validate_configuration(self):
         unit = self.env.ref('uom.product_uom_unit')
         service = self.env['gt.cw.weight']
         for record in self:
+            if (record.state == 'archived') == record.active:
+                raise ValidationError(_("Archived configurations must be inactive; draft and pending configurations must remain enabled."))
             if record.state == 'active' or record.activation_date:
                 raise ValidationError(_("Operational activation is unavailable in Phase 1."))
             product = record.product_id

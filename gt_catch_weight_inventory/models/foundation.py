@@ -15,7 +15,8 @@ class ProtectedWeightRecord(models.AbstractModel):
     product_id = fields.Many2one('product.product', required=True, check_company=True, index=True, ondelete='restrict')
     lot_id = fields.Many2one('stock.lot', check_company=True, ondelete='restrict', index=True)
     weight_kg = fields.Float('Actual Weight (KG)', required=True, digits=(24, 9))
-    display_weight = fields.Float('Actual Display Weight', compute='_compute_display_weight', compute_sudo=False, digits=(24, 9))
+    display_weight = fields.Float('Actual Display Weight', compute='_compute_display_weight', compute_sudo=False,
+                                  digits=(24, 9), aggregator=None)
     display_weight_uom_id = fields.Many2one('uom.uom', compute='_compute_display_weight', compute_sudo=False)
 
     def _compute_display_weight(self):
