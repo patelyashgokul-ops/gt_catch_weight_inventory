@@ -122,7 +122,8 @@ class StockEngine(models.AbstractModel):
                 continue
             package.check_access('read')
             if (package.owner_id or (package.company_id and package.company_id != line.company_id)
-                    or package.parent_package_id or package.child_package_ids or package.package_dest_id):
+                    or package.parent_package_id or package.child_package_ids or package.package_dest_id
+                    or any(q.owner_id or q.company_id != line.company_id for q in package.contained_quant_ids if q.quantity)):
                 raise ValidationError(_('Package owner, company or nesting is unsupported.'))
             if package.location_id and package.location_id != location:
                 # A whole package remains at its source until standard quant completion.
@@ -330,6 +331,10 @@ class StockMoveLine(models.Model):
     def _compute_cw_return(self):
         for line in self:
             original = line.cw_original_ledger_id
+            if not original:
+                candidates = line.move_id.origin_returned_move_id.move_line_ids.cw_ledger_id.filtered(
+                    lambda e: e.lot_id == line.lot_id and e.transaction_type in ('receipt', 'delivery'))
+                original = candidates if len(candidates) == 1 else self.env['gt.cw.ledger']
             line.cw_eligible_return_pieces = line.cw_eligible_return_weight_kg = 0
             if original:
                 returned = self.env['gt.cw.ledger'].search([('original_ledger_id', '=', original.id)])
@@ -539,6 +544,9 @@ class StockMove(models.Model):
 
     def _action_scrap(self):
         with self.env.cr.savepoint():
+            if self and all(move.state == 'done' for move in self) and self.move_line_ids.cw_ledger_id:
+                self.move_line_ids._cw_verify_posting()
+                return self
             return super()._action_scrap()
 
     def _action_cancel(self):
