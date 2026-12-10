@@ -38,6 +38,13 @@ class TestStockEngine(CatchWeightCase):
         move.quantity = pieces
         move.picked = True
         line = move.move_line_ids
+        if len(line) > 1:
+            # Explicit forced execution fixture, rather than standard automatic
+            # decomposition into available and unavailable reservation lines.
+            line.unlink()
+            line = self.env['stock.move.line'].create({'move_id': move.id, 'picking_id': picking.id,
+                'product_id': move.product_id.id, 'uom_id': self.unit.id, 'quantity': pieces,
+                'location_id': source.id, 'location_dest_id': dest.id, 'picked': True})
         self.assertEqual(len(line), 1)
         if weight is not None:
             line.with_user(self.operator).write({'cw_actual_weight': weight})
@@ -112,6 +119,8 @@ class TestStockEngine(CatchWeightCase):
                 m._action_done()
             self.assertEqual(self.pieces(), 100)
             self.assert_weight(self.balance().weight_kg, 986.5)
+            m.picked = False
+            m.move_line_ids.picked = False
             m._do_unreserve()
             m._action_cancel()
         # A valid standard piece quant without weight is never estimated.
@@ -233,6 +242,8 @@ class TestStockEngine(CatchWeightCase):
         m._action_assign()
         self.assertEqual(sum(self.env['stock.quant'].search([('product_id', '=', self.product.id),
                          ('location_id', '=', self.location.id)]).mapped('reserved_quantity')), 30)
+        m.picked = False
+        m.move_line_ids.picked = False
         m._do_unreserve()
         self.assertEqual(self.pieces(), 100)
         self.assertEqual(sum(self.env['stock.quant'].search([('product_id', '=', self.product.id),
