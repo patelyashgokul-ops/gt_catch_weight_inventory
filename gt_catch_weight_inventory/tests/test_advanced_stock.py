@@ -211,6 +211,11 @@ class TestAdvancedStock(CatchWeightCase):
         self.assert_stock(self.location, 50, 494.2, product=self.lot_product, lot=b)
         self.complete(10, 98, source=self.location, dest=self.target, product=self.lot_product, lot=a)
         self.assert_stock(self.target, 10, 98, product=self.lot_product, lot=a)
+        p, m, l = self.operation(20, 199, source=self.location, dest=self.customer, product=self.lot_product, lot=a)
+        with self.assertRaises(ValidationError):
+            m._action_done()
+        m._action_cancel()
+        self.assert_stock(self.location, 50, 494.2, product=self.lot_product, lot=b)
         p, m, l = self.operation(21, 199, source=self.location, dest=self.customer, product=self.lot_product, lot=a)
         with self.assertRaises(ValidationError):
             m._action_done()
@@ -563,6 +568,44 @@ class TestAdvancedStock(CatchWeightCase):
         ordinary = self.env['stock.package'].create({'name': 'AUDIT-ORDINARY-CONTAINER'})
         child.parent_package_id = ordinary
         self.assertEqual(child.parent_package_id, ordinary)
+
+    def test_audit_standard_customer_and_vendor_return_backorders(self):
+        for vendor in (False, True):
+            with self.cr.savepoint() as scope:
+                receipt, receipt_move, receipt_line = self.complete(100, 986.5)
+                if vendor:
+                    original, original_move, original_line = receipt, receipt_move, receipt_line
+                    first_qty, first_kg, remaining_qty, remaining_kg = 20, 197.3, 80, 789.2
+                else:
+                    original, original_move, original_line = self.complete(30, 294.7,
+                        source=self.location, dest=self.customer)
+                    first_qty, first_kg, remaining_qty, remaining_kg = 10, 98.2, 20, 196.5
+                returned = self.env['stock.picking'].browse(original.action_return()['res_id'])
+                returned.action_return_all()
+                move = returned.move_ids
+                move._action_confirm()
+                move.quantity = first_qty
+                move.picked = True
+                move.move_line_ids.with_user(self.operator).write({'cw_actual_weight': first_kg})
+                action = returned.button_validate()
+                self.assertEqual(action['res_model'], 'stock.backorder.confirmation')
+                self.env[action['res_model']].with_context(action['context']).create({}).process()
+                backorder = returned.backorder_ids
+                self.assertEqual(len(backorder), 1)
+                self.assertEqual(backorder.move_ids.origin_returned_move_id, original_move)
+                self.assertFalse(backorder.move_line_ids.cw_measured_at)
+                self.assertFalse(backorder.move_line_ids.cw_ledger_id)
+                backorder.move_ids.quantity = remaining_qty
+                backorder.move_ids.picked = True
+                backorder.move_line_ids.with_user(self.operator).write({'cw_actual_weight': remaining_kg})
+                backorder.button_validate()
+                self.assertEqual(backorder.state, 'done')
+                self.assert_stock(self.location, 0 if vendor else 100, 0 if vendor else 986.5)
+                events = self.env['gt.cw.ledger'].search([('original_ledger_id', '=', original_line.cw_ledger_id.id)])
+                self.assertEqual(len(events), 2)
+                self.assertEqual(sum(events.mapped('piece_quantity')), first_qty + remaining_qty)
+                self.assert_weight(sum(events.mapped('weight_kg')), first_kg + remaining_kg)
+                scope.rollback()
 
     def test_p3_transfer_performance_multiple_products_lots_packages(self):
         picking = self.env['stock.picking']
