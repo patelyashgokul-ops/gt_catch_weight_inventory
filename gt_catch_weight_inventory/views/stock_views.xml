@@ -13,6 +13,11 @@
         <field name="cw_actual_weight_kg" invisible="not cw_enabled" readonly="1" optional="show"/>
         <field name="cw_weight_variance_kg" invisible="not cw_enabled" readonly="1" optional="show"/>
         <field name="cw_measurement_state" invisible="not cw_enabled" readonly="1" optional="show"/>
+        <field name="cw_available_weight_kg" readonly="1" optional="hide"/>
+        <field name="cw_original_move_id" column_invisible="True"/>
+        <field name="cw_original_ledger_id" optional="show" readonly="state in ('done', 'cancel')"/>
+        <field name="cw_eligible_return_pieces" readonly="1" optional="hide"/>
+        <field name="cw_eligible_return_weight_kg" readonly="1" optional="hide"/>
       </xpath>
     </field>
   </record>
@@ -29,6 +34,11 @@
         <field name="cw_actual_weight_kg" invisible="not cw_enabled" readonly="1" optional="show"/>
         <field name="cw_weight_variance_kg" invisible="not cw_enabled" readonly="1" optional="show"/>
         <field name="cw_measurement_state" invisible="not cw_enabled" readonly="1" optional="show"/>
+        <field name="cw_available_weight_kg" readonly="1" optional="hide"/>
+        <field name="cw_original_move_id" column_invisible="True"/>
+        <field name="cw_original_ledger_id" optional="show" readonly="state in ('done', 'cancel')"/>
+        <field name="cw_eligible_return_pieces" readonly="1" optional="hide"/>
+        <field name="cw_eligible_return_weight_kg" readonly="1" optional="hide"/>
       </xpath>
     </field>
   </record>
@@ -46,6 +56,11 @@
           <field name="cw_actual_weight_kg" invisible="not cw_enabled" readonly="1"/>
           <field name="cw_weight_variance_kg" invisible="not cw_enabled" readonly="1"/>
           <field name="cw_measurement_state" invisible="not cw_enabled" readonly="1"/>
+          <field name="cw_original_move_id" readonly="1"/>
+          <field name="cw_original_ledger_id" readonly="state in ('done', 'cancel')"/>
+          <field name="cw_eligible_return_pieces" readonly="1"/>
+          <field name="cw_eligible_return_weight_kg" readonly="1"/>
+          <field name="cw_available_weight_kg" readonly="1"/>
           <field name="cw_average_weight_per_piece" readonly="1"/>
           <field name="cw_weight_variance_percent" readonly="1"/>
           <field name="cw_measured_by_id" readonly="1"/>
@@ -71,6 +86,38 @@
           <field name="cw_total_variance_kg" readonly="1"/>
           <field name="cw_measurements_incomplete" readonly="1"/>
           <div class="alert alert-warning" invisible="not cw_measurements_incomplete">Incomplete measurements: totals include measured lines only. This transfer is not ready for validation.</div>
+        </group>
+      </xpath>
+    </field>
+  </record>
+  <record id="view_cw_scrap_measurements" model="ir.ui.view">
+    <field name="name">stock.move.scrap.catch.weight</field>
+    <field name="model">stock.move</field>
+    <field name="inherit_id" ref="stock.view_scrap_move_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//sheet" position="inside">
+        <group string="Detailed Measurements (Net Product Weight)">
+          <field name="move_line_ids" readonly="state in ('done', 'cancel')" context="{'default_product_id': product_id, 'default_uom_id': uom_id, 'default_location_id': location_id, 'default_location_dest_id': location_dest_id}">
+            <list editable="bottom">
+              <field name="product_id"/>
+              <field name="uom_id"/>
+              <field name="location_id"/>
+              <field name="location_dest_id"/>
+              <field name="lot_id"/>
+              <field name="package_id"/>
+              <field name="quantity"/>
+              <field name="cw_enabled" column_invisible="True"/>
+              <field name="cw_actual_weight" groups="gt_catch_weight_inventory.group_cw_operator"/>
+              <field name="cw_weight_uom_id" groups="gt_catch_weight_inventory.group_cw_operator" domain="[('id', 'in', [%(uom.product_uom_kgm)d, %(uom.product_uom_lb)d])]" context="{'active_test': False}" options="{'no_create': True}"/>
+              <field name="cw_actual_weight_kg" readonly="1"/>
+              <field name="cw_expected_weight_kg" readonly="1"/>
+              <field name="cw_weight_variance_kg" readonly="1"/>
+              <field name="cw_measurement_state" readonly="1"/>
+              <field name="cw_measured_by_id" readonly="1" optional="hide"/>
+              <field name="cw_measured_at" readonly="1" optional="hide"/>
+              <field name="cw_measurement_note" optional="hide"/>
+            </list>
+          </field>
         </group>
       </xpath>
     </field>

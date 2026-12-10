@@ -205,23 +205,13 @@ class TestStockEngine(CatchWeightCase):
         p2.button_validate()
         self.assert_weight(self.balance().weight_kg, 691.8)
 
-    def test_p2_t32_partial_fails_closed(self):
+    def test_p2_t32_partial_now_supported_with_measurement_isolation(self):
         p, m, l = self.movement(40, 397.2, demand=100)
-        with self.assertRaises(ValidationError):
-            m._action_done()
-        self.assertEqual(self.pieces(), 0)
-        self.assertFalse(self.balance())
-        clone = l.copy()
-        self.assertFalse(clone.cw_measured_at)
-        self.assertEqual(clone.cw_actual_weight, 0)
-        original, original_move, original_line = self.movement(10, 100)
-        self.env['stock.picking'].create({'backorder_id': original.id,
-            'picking_type_id': original.picking_type_id.id, 'company_id': self.company.id,
-            'location_id': self.supplier.id, 'location_dest_id': self.location.id})
-        with self.assertRaises(ValidationError):
-            original_move._action_done()
-        self.assertFalse(original_line.cw_ledger_id)
-        self.assertEqual(self.pieces(), 0)
+        m._action_done()
+        self.assertEqual(self.pieces(), 40)
+        self.assert_weight(self.balance().weight_kg, 397.2)
+        self.assertFalse(p.backorder_ids.move_line_ids.cw_measured_at)
+        self.assertFalse(p.copy().move_line_ids.cw_measured_at)
 
     def test_p2_t33_t38_unsupported_routes_and_quant_edits(self):
         p, m, l = self.movement(10, 100)
@@ -351,7 +341,7 @@ class TestStockEngine(CatchWeightCase):
         self.assertFalse(self.balance())
 
     def test_p2_routes_dimensions_and_direct_state_guards(self):
-        for change in ('owner', 'package', 'lot', 'serial', 'scrap', 'inventory', 'return', 'transit', 'chain'):
+        for change in ('owner', 'lot', 'serial', 'scrap', 'inventory', 'return', 'transit'):
             with self.cr.savepoint() as scope:
                 p, m, l = self.movement(10)
                 if change == 'owner':
@@ -516,15 +506,14 @@ class TestStockEngine(CatchWeightCase):
         self.assertEqual(self.pieces(), 0)
         self.assertFalse(self.balance())
 
-    def test_final_review_multistep_warehouse_rejected(self):
+    def test_final_review_explicit_internal_legs_allow_warehouse_metadata(self):
         p, m, l = self.movement(10, 100)
         self.env.flush_all()
         self.cr.execute("UPDATE stock_warehouse SET reception_steps='two_steps' WHERE id=%s", [self.warehouse.id])
         self.env.invalidate_all()
-        with self.assertRaisesRegex(ValidationError, 'Multi-step'):
-            p.button_validate()
-        self.assertEqual(self.pieces(), 0)
-        self.assertFalse(self.balance())
+        p.button_validate()
+        self.assertEqual(self.pieces(), 10)
+        self.assert_weight(self.balance().weight_kg, 100)
 
     def test_final_review_manual_and_transparent_push_rules_rejected(self):
         for auto in ('manual', 'transparent'):
