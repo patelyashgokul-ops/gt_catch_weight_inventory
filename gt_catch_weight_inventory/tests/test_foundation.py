@@ -226,7 +226,7 @@ class TestFoundation(CatchWeightCase):
                 self.assertTrue(metadata['company_id']['required'])
                 self.assertTrue(metadata['product_id']['required'])
                 if model != 'config':
-                    self.assertEqual(records._fields['weight_kg'].digits, (24, 9))
+                    self.assertEqual(tuple(metadata['weight_kg']['digits']), (24, 9))
                     self.assertIsNone(records._fields['display_weight'].aggregator)
                 else:
                     form = records.get_view(self.env.ref('gt_catch_weight_inventory.view_cw_config_form').id, 'form')
