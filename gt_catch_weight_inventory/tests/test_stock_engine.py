@@ -472,3 +472,24 @@ class TestStockEngine(CatchWeightCase):
         p.button_validate()
         self.assertEqual(self.pieces(), 15)
         self.assert_weight(self.balance().weight_kg, 150)
+    def test_final_review_direct_line_completion_cannot_bypass_move_boundary(self):
+        for pieces, demand, weight in [(40, 100, 397.2), (100, 100, 986.5)]:
+            p, m, l = self.movement(pieces, weight, demand=demand)
+            with self.assertRaises(ValidationError):
+                l._action_done()
+            self.assertEqual(self.pieces(), 0)
+            self.assertFalse(self.balance())
+            self.assertFalse(l.cw_ledger_id)
+
+    def test_final_review_standard_computed_quantity_is_server_controlled(self):
+        p, m, l = self.movement(100, 986.5)
+        with self.assertRaises(AccessError):
+            l.with_user(self.operator).write({'quantity_product_uom': 0})
+        # Also detect a stale/corrupted persisted computed quantity at posting.
+        self.env.flush_all()
+        self.cr.execute('UPDATE stock_move_line SET quantity_product_uom=0 WHERE id=%s', [l.id])
+        self.env.invalidate_all()
+        with self.assertRaises(ValidationError):
+            p.button_validate()
+        self.assertEqual(self.pieces(), 0)
+        self.assertFalse(self.balance())
