@@ -1,6 +1,6 @@
 <odoo>
     <template id="report_delivery_catch_weight" inherit_id="stock.report_delivery_document">
-        <xpath expr="//div[@class='page']" position="inside">
+        <xpath expr="//div[hasclass('page')]" position="inside">
             <t t-set="cw_details" t-value="o._cw_delivery_details()"/>
             <section t-if="cw_details" class="mt-4">
                 <h3>Catch-weight delivery details</h3>

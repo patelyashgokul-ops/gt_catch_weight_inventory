@@ -372,7 +372,7 @@ class LedgerReporting(models.Model):
 
     report_net_kg = fields.Float('Net Company Change (KG)', compute='_report_metrics', store=True, digits=(24, 9))
     report_absolute_variance_kg = fields.Float('Absolute Variance (KG)', compute='_report_metrics', store=True, digits=(24, 9))
-    report_variance_percent = fields.Float('Variance (%)', compute='_report_metrics', aggregator=False)
+    report_variance_percent = fields.Float('Variance (%)', compute='_report_percent', aggregator=False)
     report_category_id = fields.Many2one(related='product_id.categ_id', store=True, string='Product Category')
     report_warehouse_id = fields.Many2one(related='location_id.warehouse_id', store=True, string='Source Warehouse')
     report_destination_warehouse_id = fields.Many2one(related='location_dest_id.warehouse_id', store=True,
@@ -408,5 +408,9 @@ class LedgerReporting(models.Model):
                                          int(event.location_id.usage == 'internal'))
             event.report_net_kg = net
             event.report_absolute_variance_kg = abs(event.variance_weight_kg) if comparable else 0
+
+    @api.depends('transaction_type', 'expected_weight_kg', 'variance_weight_kg')
+    def _report_percent(self):
+        for event in self:
             event.report_variance_percent = (event.variance_weight_kg / event.expected_weight_kg * 100
-                                             if comparable and event.expected_weight_kg else 0)
+                if event.transaction_type in COMPARABLE and event.expected_weight_kg else 0)
