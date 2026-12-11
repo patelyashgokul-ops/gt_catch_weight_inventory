@@ -35,6 +35,7 @@ class TestReporting(CatchWeightCase):
     complete = TestInventoryExecution.complete
     stock = TestInventoryExecution.stock
     assert_stock = TestInventoryExecution.assert_stock
+    exception = TestInventoryExecution.exception
 
     def report(self, user=None):
         return self.env['gt.cw.dashboard'].with_user(user or self.auditor).with_context(
@@ -131,6 +132,28 @@ class TestReporting(CatchWeightCase):
         self.cr.execute('UPDATE gt_cw_config SET nominal_weight_per_piece=999 WHERE id=%s', [self.config.id])
         self.env.invalidate_all()
         self.assertEqual(report.get_dashboard()['variance'], variance)
+
+    def test_p5_actionable_queues_and_snapshot_exception_counts(self):
+        self.config.write({'tolerance_enabled': True, 'minimum_weight_per_piece': 9,
+                           'maximum_weight_per_piece': 11, 'tolerance_policy': 'approval'})
+        self.activate(0, 0)
+        picking, move, line = self.operation(10, 80)
+        request = self.env['gt.cw.exception'].with_user(self.operator).create({
+            'company_id': self.company.id, 'config_id': self.config.id, 'move_line_id': line.id,
+            'assigned_user_id': self.manager.id, 'reason': 'Independent measured underweight request'})
+        self.assertEqual(self.report().get_dashboard()['pending_exceptions'], 1)
+        request.action_submit()
+        request.with_user(self.manager).action_approve()
+        self.assertEqual(self.report().get_dashboard()['pending_exceptions'], 1)
+        move._action_done()
+        data = self.report().get_dashboard()
+        self.assertEqual(data['pending_exceptions'], 0)
+        self.assertEqual(data['variance']['out_of_tolerance'], 1)
+        self.assertEqual(data['variance']['approved_exceptions'], 1)
+        correction = self.adjustment(10, 81)
+        self.assertEqual(self.report().get_dashboard()['pending_corrections'], 1)
+        correction.with_user(self.manager).action_post()
+        self.assertEqual(self.report().get_dashboard()['pending_corrections'], 0)
 
     def test_p5_reporting_filters_security_and_readonly(self):
         self.activate(10, 100)
