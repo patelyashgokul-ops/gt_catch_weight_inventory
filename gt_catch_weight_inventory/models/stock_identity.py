@@ -45,8 +45,14 @@ class StockPackage(models.Model):
     _inherit = 'stock.package'
 
     def _cw_protected_identity(self):
-        return (self.env['gt.cw.balance'].sudo().search_count([('package_id', 'in', self.ids)], limit=1)
-                or bool(self.env['gt.cw.engine']._configs(self.contained_quant_ids.product_id)))
+        if self.env['gt.cw.balance'].sudo().search_count([('package_id', 'in', self.ids)], limit=1):
+            return True
+        quants = self.contained_quant_ids
+        configs = self.env['gt.cw.engine']._configs(quants.product_id, quants.company_id)
+        operational = {(config.company_id.id, config.product_id.id) for config in configs}
+        # A shared product may be ordinary stock in another company. Match exact
+        # quant pairs, not a cross-product of all products/companies in a package.
+        return any((quant.company_id.id, quant.product_id.id) in operational for quant in quants)
 
     @api.model_create_multi
     def create(self, vals_list):
