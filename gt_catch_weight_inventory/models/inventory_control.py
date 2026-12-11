@@ -106,16 +106,23 @@ class InventoryService(models.AbstractModel):
         quants = self.env['stock.quant'].search([
             ('company_id', 'in', [config.company_id.id, False]), ('product_id', '=', config.product_id.id),
             ('location_id.usage', 'in', ['internal', 'transit'])])
-        result = {}
+        result, reserved = {}, {}
         serials = set()
         for q in quants:
+            if config.state == 'pending' and q.inventory_quantity_set:
+                raise ValidationError(_('Resolve or discard pending standard inventory counts before preparing opening measurements.'))
+            if q.reserved_quantity < 0:
+                raise ValidationError(_('Negative standard reservation requires investigation.'))
+            key = (q.location_id.id, q.lot_id.id or False, q.package_id.id or False)
+            reserved[key] = reserved.get(key, 0) + q.reserved_quantity
             if not q.quantity:
                 continue
             if q.quantity < 0 or q.owner_id or q.location_id.usage != 'internal':
                 raise ValidationError(_('Negative, owned or transit stock requires investigation before opening.'))
             self._identity(config, q.location_id, q.lot_id, q.package_id)
-            key = (q.location_id.id, q.lot_id.id or False, q.package_id.id or False)
             result[key] = result.get(key, 0) + q.quantity
+        if any(quantity > result.get(key, 0) for key, quantity in reserved.items()):
+            raise ValidationError(_('Standard reservations exceed physical pieces. Resolve reservations before activation or correction.'))
         for key, pieces in result.items():
             self.env['gt.cw.weight']._check_pieces(pieces)
             if config.product_id.tracking == 'serial':
@@ -189,7 +196,8 @@ class ControlRequest(models.AbstractModel):
     approved_at = fields.Datetime(readonly=True, copy=False)
     posted_by_id = fields.Many2one('res.users', readonly=True, copy=False)
     posted_at = fields.Datetime(readonly=True, copy=False)
-    assigned_user_id = fields.Many2one('res.users', string='Independent Reviewer', required=True)
+    assigned_user_id = fields.Many2one('res.users', string='Independent Reviewer', required=True,
+        domain="[('company_ids', 'in', [company_id]), ('active', '=', True)]")
     reason = fields.Text()
     rejection_reason = fields.Text()
     notes = fields.Text()

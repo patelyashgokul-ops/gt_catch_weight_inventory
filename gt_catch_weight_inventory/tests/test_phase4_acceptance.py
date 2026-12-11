@@ -280,6 +280,67 @@ class TestPhase4Acceptance(TestInventoryExecution):
         request.with_user(self.manager).with_context(mail_activity_automation_skip=True).action_approve()
         self.assertFalse(request.activity_ids)
 
+    def test_p4_t52_t66_t67_all_controlled_requests_preserve_maker_checker(self):
+        self._tolerance()
+        self.activate(10, 100)
+        adjustment = self.env['gt.cw.adjustment'].with_user(self.manager).create({
+            'company_id': self.company.id, 'config_id': self.config.id, 'assigned_user_id': self.manager.id,
+            'reason': 'A manager must not approve their own correction'})
+        adjustment.action_prepare()
+        adjustment.line_ids.write({'counted_piece_quantity': 10, 'measured_actual_weight': 99})
+        with self.assertRaises(ValidationError):
+            adjustment.action_submit()
+        unused, move, line = self.operation(20, 215)
+        exception = self.env['gt.cw.exception'].with_user(self.manager).create({
+            'company_id': self.company.id, 'config_id': self.config.id, 'assigned_user_id': self.manager.id,
+            'move_line_id': line.id, 'reason': 'A manager must not approve their own weight exception'})
+        with self.assertRaises(ValidationError):
+            exception.action_submit()
+        for request in (adjustment, exception):
+            for values in ({'state': 'approved'}, {'requested_by_id': self.operator.id},
+                           {'approved_by_id': self.manager.id}, {'approved_at': '2026-01-01'},
+                           {'snapshot_identifier': 'forged'}):
+                with self.assertRaises(AccessError):
+                    request.write(values)
+            with self.assertRaises(AccessError):
+                request.with_user(self.auditor).action_approve()
+
+    def test_p4_t68_production_history_and_role_views(self):
+        from lxml import etree
+        opening = self.activate()
+        event = opening.line_ids.ledger_id
+        for user in (self.operator, self.supervisor, self.manager, self.auditor):
+            with self.assertRaises(AccessError):
+                event.with_user(user).write({'weight_kg': 1})
+            with self.assertRaises(AccessError):
+                event.with_user(user).unlink()
+            for model in ('gt.cw.opening', 'gt.cw.adjustment', 'gt.cw.exception', 'gt.cw.reconciliation'):
+                for kind in ('list', 'form', 'search'):
+                    arch = etree.fromstring(self.env[model].with_user(user).get_view(view_type=kind)['arch'])
+                    self.assertEqual(arch.tag, kind)
+                    if user == self.auditor:
+                        self.assertFalse(arch.xpath(".//button[@name='action_post']"))
+        view = self.env['gt.cw.exception'].with_user(self.manager).get_view(view_type='form')
+        arch = etree.fromstring(view['arch'])
+        self.assertIn("classification != 'business'", arch.xpath(".//button[@name='action_approve']")[0].get('invisible'))
+
+    def test_p4_pending_standard_count_must_be_reconciled_before_opening(self):
+        quant = self.env['stock.quant'].create({'product_id': self.product.id,
+            'location_id': self.location.id, 'quantity': 10})
+        quant.with_context(inventory_mode=True).write({'inventory_quantity': 9})
+        with self.assertRaises(ValidationError):
+            self._opening()
+        quant.action_apply_inventory()
+        self.assertEqual(quant.quantity, 9)
+        opening = self._opening()
+        opening.line_ids.write({'measured_actual_weight': 90})
+        opening.action_submit()
+        opening.with_user(self.manager).action_approve()
+        opening.with_user(self.manager).action_post()
+        self.assert_stock(self.location, 9, 90)
+        with self.assertRaises(ValidationError):
+            quant.action_apply_inventory()
+
     def test_p4_t64_t65_foreign_adjustment_exception_and_attachment(self):
         foreign_manager = self.make_user('p4_foreign_manager', 'group_cw_manager', [self.other_company])
         foreign_operator = self.make_user('p4_foreign_operator', 'group_cw_operator', [self.other_company])

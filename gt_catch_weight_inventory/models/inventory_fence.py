@@ -1,5 +1,6 @@
 """Fence stock changes before checking whether configuration is operational."""
-from odoo import api, models
+from odoo import _, api, models
+from odoo.exceptions import ValidationError
 from .stock_engine import IDENTITY, INPUT
 
 
@@ -31,6 +32,12 @@ class FencedMoveLine(models.Model):
 
 class FencedQuant(models.Model):
     _inherit = 'stock.quant'
+
+    def action_apply_inventory(self, date=None):
+        from .inventory_execution import _INVENTORY_EXECUTION
+        if _INVENTORY_EXECUTION.get() is None and self.env['gt.cw.engine']._configs(self.product_id, self.company_id):
+            raise ValidationError(_('Use Catch-Weight Inventory Adjustments for active products. A standard count requires independently measured weight and manager approval.'))
+        return super().action_apply_inventory(date=date)
 
     @api.model_create_multi
     def create(self, vals_list):

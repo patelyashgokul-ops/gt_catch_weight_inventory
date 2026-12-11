@@ -37,8 +37,8 @@ class WeightService(models.AbstractModel):
         for unit, parent, relative, factor in ((gram, False, '1', '1'),
                 (kg, gram.id, '1000', '1000'), (ounce, gram.id, '28.3495', '28.3495'),
                 (lb, ounce.id, '16', '453.592')):
-            if (unit.relative_uom_id.id != parent or Decimal(str(unit.relative_factor)) != Decimal(relative)
-                    or abs(Decimal(str(unit.factor)) - Decimal(factor)) > Decimal('0.000000001')):
+            if (unit.relative_uom_id.id != parent or number(unit.relative_factor) != Decimal(relative)
+                    or abs(number(unit.factor) - Decimal(factor)) > Decimal('0.000000001')):
                 raise ValidationError(_('The verified KG/LB reference definitions changed. Restore the standard unit references before catch-weight execution.'))
         if uom == kg:
             return Decimal('1')
