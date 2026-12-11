@@ -270,6 +270,9 @@ class TestReporting(CatchWeightCase, HttpCase):
             'domain': "[('id', '!=', %s)]" % self.product.id})
         with self.assertRaises(AccessError):
             report.get_dashboard()
+        native_total = self.env['gt.cw.ledger'].with_user(self.auditor)._read_group(
+            [('company_id', '=', self.company.id)], [], ['report_net_kg:sum'])[0][0]
+        self.assertEqual(native_total, 0, 'Native report aggregates must not expose a restricted product through its ledger')
         rule.unlink()
 
     def test_p5_lot_serial_package_register_identities(self):
