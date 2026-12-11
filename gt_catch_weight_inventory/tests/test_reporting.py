@@ -106,6 +106,12 @@ class TestReporting(CatchWeightCase, HttpCase):
         row = report.get_stock_register()['rows'][0]
         self.assertEqual(row['average_kg'], 10)
         self.assertEqual(row['unreserved'], row['pieces'] - row['reserved'])
+        self.operation(3, None, source=self.location, dest=self.customer)
+        row = report.get_stock_register()['rows'][0]
+        self.assertEqual(row['pieces'], 10)
+        self.assertEqual(row['reserved'], 3)
+        self.assertEqual(row['unreserved'], 7)
+        self.assertEqual(row['weight_kg'], 100)
         self.product.write({'name': '=HYPERLINK("malicious")'})
         self.assertIn("'=HYPERLINK", report.export_csv('stock')['content'])
         # Isolated corruption fixtures: reporting must retain both unmatched sides.
@@ -184,6 +190,46 @@ class TestReporting(CatchWeightCase, HttpCase):
         with self.assertRaises(AccessError):
             report.get_dashboard()
         rule.unlink()
+
+    def test_p5_lot_serial_package_register_identities(self):
+        for product, quantities, weights in [(self.lot_product, [10, 10], [99, 98]),
+                                               (self.serial_product, [1, 1], [10.1, 9.9])]:
+            self.product = product
+            self.config = self.configs.create(self.config_values(product_id=product.id))
+            self.config.action_request_pending()
+            self.activate(0, 0)
+            packages = []
+            for index, (qty, kg) in enumerate(zip(quantities, weights)):
+                lot = self.env['stock.lot'].create({'name': 'P5-%s-%s' % (product.id, index),
+                    'product_id': product.id, 'company_id': self.company.id})
+                package = self.env['stock.package'].create({'name': 'P5 package %s %s' % (product.id, index)})
+                packages.append(package)
+                self.complete(qty, kg, lot=lot, result_package=package)
+            filters = {'product_id': product.id, 'identity_kind': 'lot'}
+            rows = self.report().get_stock_register(filters)['rows']
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(sorted(r['weight_kg'] for r in rows), sorted(weights))
+            self.assertEqual(len({r['lot_id'] for r in rows}), 2)
+            self.assertEqual(len({r['package_id'] for r in rows}), 2)
+            row = self.report().get_stock_register(dict(filters, package_id=packages[0].id))['rows'][0]
+            self.assertEqual(row['weight_kg'], weights[0])
+            self.assertEqual(row['pieces'], quantities[0])
+
+    def test_p5_complete_return_discrepancy_keeps_original(self):
+        self.activate(0, 0)
+        self.complete(10, 100)
+        delivery, original, unused = self.complete(10, 100, source=self.location, dest=self.customer)
+        returned, move, line = self.operation(10, 97, source=self.customer, dest=self.location, original=original)
+        self.exception(line)
+        move._action_done()
+        event = line.cw_ledger_id.with_user(self.auditor)
+        self.assertEqual(event.report_original_kg, 100)
+        self.assertEqual(event.report_original_pieces, 10)
+        self.assertTrue(event.report_complete_return)
+        self.assertEqual(event.report_return_difference_kg, -3)
+        self.assertEqual(event.report_remaining_pieces, 0)
+        self.assertEqual(delivery._cw_delivery_details()[0]['weight_kg'], 100)
+        self.assertEqual(self.report().get_dashboard()['known_weight_kg'], 97)
 
     def test_p5_backend_role_views_assets_and_delivery_html(self):
         self.activate(0, 0)
