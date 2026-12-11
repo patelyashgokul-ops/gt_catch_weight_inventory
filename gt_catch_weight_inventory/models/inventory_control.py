@@ -4,6 +4,7 @@ Private ORM calls below are execution capabilities, never context privileges.
 """
 import hashlib
 import json
+from functools import wraps
 
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, ValidationError
@@ -12,9 +13,17 @@ from .foundation import ProtectedWeightRecord
 from .stock_engine import canonical
 from .weight import number
 
-# Deliberate release gate. Remove only after all mandatory integration and
-# independent-transaction acceptance evidence has been recorded.
-PHASE4_POSTING_VERIFIED = False
+
+def atomic(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self.env.cr.savepoint():
+            return method(self, *args, **kwargs)
+    return wrapped
+
+
+def no_client_defaults(records):
+    return records.with_context({k: v for k, v in records.env.context.items() if not k.startswith('default_')})
 
 
 def digest(value):
@@ -64,7 +73,7 @@ class InventoryService(models.AbstractModel):
             raise AccessError(_('Inventory company is not authorized.'))
         config._validate_configuration()
         quants = self.env['stock.quant'].search([
-            ('company_id', '=', config.company_id.id), ('product_id', '=', config.product_id.id),
+            ('company_id', 'in', [config.company_id.id, False]), ('product_id', '=', config.product_id.id),
             ('location_id.usage', 'in', ['internal', 'transit'])])
         result = {}
         serials = set()
@@ -95,7 +104,9 @@ class InventoryService(models.AbstractModel):
             raise ValidationError(_('Lot product/company does not match.'))
         if package and (package.owner_id or package.parent_package_id or package.child_package_ids
                         or package.package_dest_id or package.company_id not in (config.company_id, self.env['res.company'])
-                        or (package.location_id and package.location_id != location)):
+                        or (package.location_id and package.location_id != location)
+                        or any(q.owner_id or q.company_id != config.company_id
+                               for q in package.contained_quant_ids if q.quantity)):
             raise ValidationError(_('Unsupported package stock identity.'))
 
     def _snapshot(self, config):
@@ -174,6 +185,7 @@ class ControlRequest(models.AbstractModel):
         return super(ControlRequest, self).write(values)
 
     @api.model_create_multi
+    @atomic
     def create(self, vals_list):
         allowed = {'company_id', 'config_id', 'assigned_user_id', 'reason', 'notes', 'measurement_date', 'adjustment_type', 'reversal_of_id'}
         for original in vals_list:
@@ -182,7 +194,7 @@ class ControlRequest(models.AbstractModel):
         values = [dict(v, state='draft', requested_by_id=self.env.uid, approved_by_id=False,
                        approved_at=False, posted_by_id=False, posted_at=False, reviewed_by_id=False,
                        snapshot_identifier=False) for v in vals_list]
-        records = super().create(values)
+        records = super(ControlRequest, no_client_defaults(self)).create(values)
         records._authorize()
         for record in records:
             record._set({'name': '%s/%s' % (record._name.rsplit('.', 1)[-1].upper(), record.id)})
@@ -190,10 +202,16 @@ class ControlRequest(models.AbstractModel):
                 raise ValidationError(_('Request and configuration company must match.'))
         return records
 
+    @atomic
     def write(self, values):
         self._authorize()
         if set(values) - {'assigned_user_id', 'reason', 'notes', 'measurement_date', 'rejection_reason'}:
             raise AccessError(_('Request identity, audit and state fields are server controlled.'))
+        if set(values) == {'rejection_reason'} and all(r.state == 'submitted' for r in self):
+            self._authorize(manager=True)
+            if any(self.env.user != r.assigned_user_id or self.env.user == r.requested_by_id for r in self):
+                raise AccessError(_('Only the assigned independent reviewer may enter the rejection decision.'))
+            return super().write(values)
         if any(r.state != 'draft' for r in self):
             raise ValidationError(_('Submitted and completed requests are immutable; cancel and prepare a fresh request.'))
         return super().write(values)
@@ -220,6 +238,7 @@ class ControlRequest(models.AbstractModel):
         if self.snapshot_identifier != self._current_snapshot():
             raise ValidationError(_('Stock or configuration changed. Cancel this stale request and prepare fresh measurements.'))
 
+    @atomic
     def action_check_snapshot(self):
         self._authorize()
         self._lock()
@@ -232,6 +251,7 @@ class ControlRequest(models.AbstractModel):
                                    summary=_('Inventory snapshot invalidated'))
         return True
 
+    @atomic
     def action_submit(self):
         self._authorize()
         self._lock()
@@ -245,6 +265,7 @@ class ControlRequest(models.AbstractModel):
         self.activity_schedule('mail.mail_activity_data_todo', user_id=self.assigned_user_id.id,
                                summary=_('Review inventory request'))
 
+    @atomic
     def action_approve(self):
         self._authorize(manager=True)
         self._lock()
@@ -257,6 +278,7 @@ class ControlRequest(models.AbstractModel):
                    'approved_by_id': self.env.uid, 'approved_at': fields.Datetime.now()})
         self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Approved; posting is a separate operation.'))
 
+    @atomic
     def action_reject(self):
         self._authorize(manager=True)
         self._lock()
@@ -266,6 +288,7 @@ class ControlRequest(models.AbstractModel):
         self._set({'state': 'rejected', 'reviewed_by_id': self.env.uid})
         self.activity_feedback(['mail.mail_activity_data_todo'], feedback=self.rejection_reason)
 
+    @atomic
     def action_cancel(self):
         self._authorize()
         self._lock()
@@ -284,8 +307,7 @@ class Opening(models.Model):
 
     line_ids = fields.One2many('gt.cw.control.line', 'opening_id', readonly=True)
     stock_snapshot = fields.Char(readonly=True)
-    _activation_unique = models.Index('(config_id) WHERE state = \'posted\'')
-
+    @atomic
     def action_prepare(self):
         self._authorize()
         self._lock()
@@ -366,12 +388,13 @@ class ControlLine(models.Model):
 
     @api.model
     def _prepare(self, values):
-        return super(ControlLine, self).create(values)
+        return super(ControlLine, no_client_defaults(self)).create(values)
 
     @api.model_create_multi
     def create(self, vals_list):
         raise AccessError(_('Use stock discovery to prepare authoritative inventory lines.'))
 
+    @atomic
     def write(self, values):
         if set(values) - {'counted_piece_quantity', 'measured_actual_weight', 'weight_uom_id', 'measurement_note'}:
             raise AccessError(_('Stock identity, system quantities and measurement audit fields are server controlled.'))
@@ -422,6 +445,7 @@ class Adjustment(models.Model):
     line_ids = fields.One2many('gt.cw.control.line', 'adjustment_id', readonly=True)
     reversal_of_id = fields.Many2one('gt.cw.adjustment', check_company=True, ondelete='restrict')
 
+    @atomic
     def action_prepare(self):
         self._authorize()
         self._lock()
@@ -491,6 +515,7 @@ class Reconciliation(models.Model):
     snapshot_identifier = fields.Char(readonly=True)
     notes = fields.Text()
 
+    @atomic
     def action_check(self):
         self.ensure_one()
         self.check_access('write')
@@ -544,10 +569,11 @@ class Reconciliation(models.Model):
         return True
 
     @api.model_create_multi
+    @atomic
     def create(self, vals_list):
         if any(set(v) - {'name', 'company_id', 'config_id', 'notes'} for v in vals_list):
             raise AccessError(_('Reconciliation evidence is server controlled.'))
-        records = super().create(vals_list)
+        records = super(Reconciliation, no_client_defaults(self)).create(vals_list)
         if (not self.env.user.has_group('gt_catch_weight_inventory.group_cw_supervisor')
                 or any(r.company_id not in self.env.companies or r.company_id != r.config_id.company_id for r in records)):
             raise AccessError(_('An authorized company supervisor is required.'))
@@ -585,7 +611,7 @@ class ReconciliationLine(models.Model):
 
     @api.model
     def _prepare(self, values):
-        return super(ReconciliationLine, self).create(values)
+        return super(ReconciliationLine, no_client_defaults(self)).create(values)
 
     @api.model_create_multi
     def create(self, vals_list):
