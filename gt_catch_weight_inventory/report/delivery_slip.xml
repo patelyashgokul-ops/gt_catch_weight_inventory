@@ -1,0 +1,14 @@
+<odoo>
+    <template id="report_delivery_catch_weight" inherit_id="stock.report_delivery_document">
+        <xpath expr="//div[@class='page']" position="inside">
+            <t t-set="cw_details" t-value="o._cw_delivery_details()"/>
+            <section t-if="cw_details" class="mt-4">
+                <h3>Catch-weight delivery details</h3>
+                <p>Posted actual net product weight. Totals cover catch-weight content only; packaging tare is excluded.</p>
+                <table class="table table-sm"><thead><tr><th>Product</th><th>Lot / Serial</th><th>Package</th><th>Delivered pieces</th><th>Actual net weight (KG)</th></tr></thead><tbody>
+                    <tr t-foreach="cw_details" t-as="line"><td t-out="line['product']"/><td t-out="line['lot']"/><td t-out="line['package']"/><td t-out="line['pieces']"/><td><span t-out="line['weight_kg']" t-options="{'widget': 'float', 'precision': 2}"/></td></tr>
+                </tbody><tfoot><tr><th colspan="3">Total tracked content</th><th t-out="sum(line['pieces'] for line in cw_details)"/><th><span t-out="sum(line['weight_kg'] for line in cw_details)" t-options="{'widget': 'float', 'precision': 2}"/> KG</th></tr></tfoot></table>
+            </section>
+        </xpath>
+    </template>
+</odoo>

@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+<t t-name="gt_catch_weight_inventory.Dashboard">
+<div class="o_gt_cw_dashboard h-100 overflow-auto p-4">
+    <header class="d-flex justify-content-between align-items-start mb-4 gap-3 flex-wrap">
+        <div><span class="text-muted text-uppercase small">Golok Technology · Inventory intelligence</span>
+            <h1 class="mt-2">Catch-Weight</h1><p class="text-muted">Measured stock. Traceable movements. Independent review.</p></div>
+        <button class="btn btn-outline-secondary" t-on-click="reset">Reset filters</button>
+    </header>
+    <form class="cw-panel d-flex flex-wrap gap-3 mb-4" t-on-submit.prevent="load">
+        <t t-foreach="['company_id', 'warehouse_id', 'location_id', 'product_id', 'category_id', 'lot_id', 'package_id']" t-as="key" t-key="key">
+            <label class="small"><span class="d-block mb-1" t-out="state.options.labels?.[key] || key.replace('_id', '').replace('_', ' ')"/>
+                <select class="form-select" t-att-name="key" t-on-change="changeFilter" t-att-disabled="state.loading">
+                    <option value="">Default / All</option>
+                    <t t-foreach="state.options[key] || []" t-as="option" t-key="option.id"><option t-att-value="option.id" t-att-selected="state.filters[key] === option.id" t-out="option.name"/></t>
+                </select>
+            </label>
+        </t>
+        <label class="small">Movement type<select class="form-select" name="movement_type" t-on-change="changeFilter">
+            <option value="">All movements</option><t t-foreach="state.options.movements || []" t-as="option" t-key="option.id"><option t-att-value="option.id" t-att-selected="state.filters.movement_type === option.id" t-out="option.name"/></t></select></label>
+        <label class="small">Movement from<input class="form-control" type="date" name="date_from" t-att-value="state.filters.date_from || ''" t-on-change="changeFilter"/></label>
+        <label class="small">Movement through<input class="form-control" type="date" name="date_to" t-att-value="state.filters.date_to || ''" t-on-change="changeFilter"/></label>
+        <label class="small">Display unit<select class="form-select" name="unit" t-on-change="changeFilter"><option value="kg" t-att-selected="state.filters.unit !== 'lb'">KG</option><option value="lb" t-att-selected="state.filters.unit === 'lb'">LB</option></select></label>
+        <button class="btn btn-primary align-self-end" t-att-disabled="state.loading">Apply filters</button>
+    </form>
+    <div t-if="state.loading" class="cw-panel" role="status">Loading authorized inventory…</div>
+    <div t-elif="state.error" class="alert alert-danger" role="alert"><strong>Report unavailable.</strong> <t t-out="state.error"/> <button class="btn btn-outline-danger ms-3" t-on-click="load">Retry</button></div>
+    <t t-elif="state.data">
+        <t t-set="d" t-value="state.data"/>
+        <div t-if="d.incomplete" class="alert alert-warning" role="alert"><strong>Data integrity review required.</strong> Missing or inconsistent balances are visible below. Known weight is incomplete and is not a verified inventory total.</div>
+        <h2 class="h4" t-out="d.current_label"/>
+        <p class="text-muted small">Dates and movement type apply to historical movement statistics only. Reservations remain piece-based. Current balances have not been physically reverified by this report.</p>
+        <div class="cw-kpis mb-4">
+            <button class="cw-panel" t-on-click="() => this.open('products')"><span>Active products</span><strong t-out="d.active_products"/></button>
+            <div class="cw-panel"><span>Discrete inventory units</span><strong t-out="number(d.pieces)"/></div>
+            <div class="cw-panel"><span t-out="d.incomplete ? 'Known actual weight (incomplete)' : 'Current actual weight'"/><strong><t t-out="weight(d.known_weight_kg)"/> <small t-out="d.unit"/></strong></div>
+            <button class="cw-panel" t-on-click="() => this.open('exceptions')"><span>Actionable exceptions</span><strong t-out="d.pending_exceptions"/></button>
+            <button class="cw-panel" t-on-click="() => this.open('corrections')"><span>Pending corrections</span><strong t-out="d.pending_corrections"/></button>
+            <div class="cw-panel"><span>Current balance discrepancies</span><strong t-out="d.discrepancies"/></div>
+        </div>
+        <div class="cw-distribution mb-4"><t t-foreach="['product', 'warehouse', 'location']" t-as="dimension" t-key="dimension">
+            <section class="cw-panel"><h3 class="h5 text-capitalize">Current weight by <t t-out="dimension"/></h3>
+                <p t-if="!Object.keys(d.distribution[dimension] || {}).length" class="text-muted">No authorized stock.</p>
+                <t t-foreach="Object.entries(d.distribution[dimension] || {}).slice(0, 10)" t-as="item" t-key="item[0]"><div class="d-flex justify-content-between border-bottom py-2 gap-3"><span t-out="item[0]"/><strong class="text-nowrap"><t t-out="weight(item[1].weight_kg)"/> <t t-out="d.unit"/></strong></div></t>
+                <small class="text-muted">Up to 10 groups; complete identities below.</small>
+            </section></t></div>
+        <div class="cw-distribution mb-4">
+            <section class="cw-panel"><h2 class="h5">Historical movement period</h2><p><t t-out="d.filters.date_from || 'All history'"/> → <t t-out="d.filters.date_to || 'Present'"/></p>
+                <p t-if="!Object.keys(d.movements).length">No posted movements for this period.</p>
+                <t t-foreach="Object.entries(d.movements)" t-as="item" t-key="item[0]"><div class="d-flex justify-content-between border-bottom py-2"><span class="text-capitalize" t-out="item[0].replace('_', ' ')"/><span><t t-out="weight(['inventory', 'correction'].includes(item[0]) ? item[1].correction_kg : item[1].weight_kg)"/> <t t-out="d.unit"/></span></div></t>
+                <button class="btn btn-link px-0" t-on-click="() => this.open('movements')">Open matching ledger</button>
+            </section>
+            <section class="cw-panel"><h2 class="h5">Historical expected versus actual</h2><p>Expected: <strong t-out="weight(d.variance.expected_kg)"/> <t t-out="d.unit"/></p><p>Actual: <strong t-out="weight(d.variance.actual_kg)"/> <t t-out="d.unit"/></p><p>Net variance: <strong t-out="weight(d.variance.net_kg)"/> <t t-out="d.unit"/></p><p>Absolute variance: <strong t-out="weight(d.variance.absolute_kg)"/> <t t-out="d.unit"/></p><p>Weighted variance: <strong t-out="number(d.variance.percent)"/>%</p><p><t t-out="d.variance.underweight"/> underweight · <t t-out="d.variance.overweight"/> overweight movements</p><small>Variance is not a financial loss. Opening and correction events are excluded.</small></section>
+            <section class="cw-panel"><h2 class="h5">Operational review</h2><button class="btn btn-link px-0 d-block" t-on-click="() => this.open('openings')"><t t-out="d.pending_openings"/> pending openings</button><button class="btn btn-link px-0 d-block" t-on-click="() => this.open('exceptions')">Review weight exceptions</button><button class="btn btn-link px-0 d-block" t-on-click="() => this.open('corrections')">Review inventory corrections</button><p class="small text-muted">Open the original request for independent review. Approval does not post automatically.</p></section>
+        </div>
+        <section class="cw-panel mb-4"><div class="d-flex justify-content-between flex-wrap gap-3"><div><h2 class="h5">Current stock register</h2><p class="small text-muted">Actual net product weight only. No inferred weight reservation, package tare or gross shipment weight.</p></div><div class="d-flex gap-2 align-items-start"><select class="form-select" t-model="state.exportReport"><option value="stock">Stock register</option><option value="movements">Movements</option><option value="variance">Weight variance</option><option value="corrections">Corrections</option><option value="returns">Return discrepancies</option><option value="reconciliation">Reconciliation</option><option value="exceptions">Exceptions</option></select><button class="btn btn-outline-primary text-nowrap" t-on-click="exportCsv">Export CSV</button></div></div>
+            <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Product / Category</th><th>Warehouse / Location</th><th>Lot / Serial</th><th>Package</th><th>Physical pieces</th><th>Reserved</th><th>Unreserved</th><th>Actual <t t-out="d.unit"/></th><th>Average / piece</th><th>Current nominal</th><th>Difference</th><th>Balance status</th></tr></thead><tbody>
+                <tr t-if="!d.row_count"><td colspan="12" class="text-muted py-4">No authorized current stock for these filters. Configure and activate measured products to begin.</td></tr>
+                <t t-foreach="state.page?.rows || d.rows" t-as="row" t-key="[row.product_id, row.location_id, row.lot_id, row.package_id].join('-')"><tr><td><t t-out="row.product"/><small class="d-block text-muted" t-out="row.category"/></td><td><t t-out="row.warehouse"/><small class="d-block text-muted" t-out="row.location"/></td><td t-out="row.lot"/><td t-out="row.package"/><td t-out="number(row.pieces)"/><td t-out="number(row.reserved)"/><td t-out="number(row.unreserved)"/><td t-out="weight(row.weight_kg)"/><td t-out="weight(row.average_kg)"/><td t-out="weight(row.expected_kg)"/><td t-out="weight(row.difference_kg)"/><td t-out="row.status.replaceAll('_', ' ')"/></tr></t>
+            </tbody></table></div><div class="d-flex justify-content-between"><small><t t-out="d.row_count"/> identities · page <t t-out="Math.floor(state.offset / 100) + 1"/></small><div><button class="btn btn-sm btn-outline-secondary me-2" t-att-disabled="state.offset === 0" t-on-click="() => this.page(-100)">Previous</button><button class="btn btn-sm btn-outline-secondary" t-att-disabled="state.offset + 100 >= d.row_count" t-on-click="() => this.page(100)">Next</button></div></div>
+        </section>
+        <section class="cw-panel"><h2 class="h5">Recent posted activity</h2><p t-if="!d.recent.length" class="text-muted">No posted movement history.</p><t t-foreach="d.recent" t-as="event" t-key="event.id"><button class="btn btn-link d-flex w-100 justify-content-between border-bottom text-start" t-on-click="() => this.openLedger(event.id)"><span><t t-out="event.reference"/> · <t t-out="event.product"/> · <t t-out="event.kind"/></span><span><t t-out="number(event.pieces)"/> PCS / <t t-out="weight(event.weight_kg)"/> <t t-out="d.unit"/></span></button></t></section>
+    </t>
+</div>
+</t>
+</templates>

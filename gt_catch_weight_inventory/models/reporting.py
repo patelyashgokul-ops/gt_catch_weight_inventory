@@ -108,6 +108,32 @@ class Dashboard(models.AbstractModel):
             if records:
                 records.mapped(name).check_access('read')
 
+    def _aggregate_access(self, model, domain, names):
+        for name in names:
+            for record, in self.env[model]._read_group(domain, [name], []):
+                record.check_access('read')
+
+    @api.model
+    def get_filter_options(self, company_id=None):
+        f = self._filters({'company_id': company_id or self.env.company.id})
+        result = {'company_id': [{'id': c.id, 'name': c.name} for c in self.env.companies]}
+        for key, model, domain in [
+            ('warehouse_id', 'stock.warehouse', [('company_id', '=', f['company_id'])]),
+            ('location_id', 'stock.location', [('company_id', '=', f['company_id']), ('usage', 'in', ['internal', 'view'])]),
+            ('product_id', 'product.product', [('id', 'in', self.env['gt.cw.config'].search([
+                ('company_id', '=', f['company_id'])]).product_id.ids)]),
+            ('category_id', 'product.category', []),
+            ('lot_id', 'stock.lot', [('company_id', 'in', [False, f['company_id']])]),
+            ('package_id', 'stock.package', [('company_id', 'in', [False, f['company_id']])])]:
+            records = self.env[model].search(domain, limit=500)
+            result[key] = [{'id': r.id, 'name': r.display_name} for r in records]
+        result['movements'] = [{'id': key, 'name': label} for key, label in
+                               self.env['gt.cw.ledger']._fields['transaction_type'].selection]
+        result['labels'] = dict(company_id=_('Company'), warehouse_id=_('Warehouse'), location_id=_('Internal location'),
+                                product_id=_('Product'), category_id=_('Product category'), lot_id=_('Lot / serial'),
+                                package_id=_('Package'))
+        return result
+
     def _stock(self, f):
         configs = self.env['gt.cw.config'].search([
             ('company_id', '=', f['company_id']), ('state', '=', 'active'), ('active', '=', True)])
@@ -169,18 +195,24 @@ class Dashboard(models.AbstractModel):
         rows, configs = self._stock(f)
         ledger = self.env['gt.cw.ledger']
         domain = self._ledger_domain(f)
+        self._aggregate_access('gt.cw.ledger', domain, ['product_id', 'location_id', 'location_dest_id',
+            'lot_id', 'package_id', 'result_package_id', 'picking_id', 'exception_id'])
         # Aggregate in PostgreSQL under ORM ACLs/rules, never fetch complete history.
         grouped = ledger._read_group(domain, ['transaction_type'],
-            ['piece_quantity:sum', 'weight_kg:sum', 'signed_weight_delta_kg:sum', '__count'])
-        movements = {kind: dict(pieces=pieces, weight_kg=kg, correction_kg=delta, count=count)
-                     for kind, pieces, kg, delta, count in grouped}
+            ['piece_quantity:sum', 'weight_kg:sum', 'signed_weight_delta_kg:sum', 'report_net_kg:sum', '__count'])
+        movements = {kind: dict(pieces=pieces, weight_kg=kg, correction_kg=delta, net_kg=net, count=count)
+                     for kind, pieces, kg, delta, net, count in grouped}
         variance_domain = domain + [('transaction_type', 'in', COMPARABLE)]
         expected, actual = ledger._read_group(variance_domain, [], ['expected_weight_kg:sum', 'weight_kg:sum'])[0]
         negative = ledger._read_group(variance_domain + [('variance_weight_kg', '<', 0)], [],
                                       ['variance_weight_kg:sum', '__count'])[0]
         positive = ledger._read_group(variance_domain + [('variance_weight_kg', '>', 0)], [],
                                       ['variance_weight_kg:sum', '__count'])[0]
-        work = [('company_id', '=', f['company_id']), ('product_id', 'in', configs.product_id.ids)]
+        work = [('company_id', '=', f['company_id'])]
+        if f.get('product_id'):
+            work.append(('product_id', '=', f['product_id']))
+        if f.get('category_id'):
+            work.append(('product_id.categ_id', 'child_of', f['category_id']))
         # Opening requests include pending configurations; no operational-product restriction.
         opening_domain = [('company_id', '=', f['company_id']), ('state', 'in', ['draft', 'submitted', 'approved'])]
         if f.get('product_id'):
@@ -188,6 +220,28 @@ class Dashboard(models.AbstractModel):
         exception_domain = work + [('state', 'in', ['detected', 'submitted', 'under_review', 'approved']),
                                     ('classification', '=', 'business')]
         adjustment_domain = work + [('state', 'in', ['submitted', 'approved'])]
+        if f.get('category_id'):
+            opening_domain.append(('product_id.categ_id', 'child_of', f['category_id']))
+        for key in ('lot_id',):
+            if f.get(key):
+                exception_domain.append((key, '=', f[key]))
+        if f.get('package_id'):
+            exception_domain += ['|', ('source_package_id', '=', f['package_id']),
+                                 ('destination_package_id', '=', f['package_id'])]
+        line_filter = []
+        for key in ('lot_id', 'package_id'):
+            if f.get(key):
+                line_filter.append((key, '=', f[key]))
+        if f.get('warehouse_id') or f.get('location_id'):
+            locations = self._locations(f).ids
+            exception_domain += ['|', ('source_location_id', 'in', locations), ('destination_location_id', 'in', locations)]
+            line_filter.append(('location_id', 'in', locations))
+        if line_filter:
+            adjustment_domain.append(('line_ids', 'any', line_filter))
+            opening_domain.append(('line_ids', 'any', line_filter))
+        for model, scoped in [('gt.cw.exception', exception_domain), ('gt.cw.adjustment', adjustment_domain),
+                              ('gt.cw.opening', opening_domain)]:
+            self._aggregate_access(model, scoped, ['product_id'])
         actions = {'products': self._action('gt.cw.config', [('id', 'in', configs.ids)]),
                    'exceptions': self._action('gt.cw.exception', exception_domain),
                    'corrections': self._action('gt.cw.adjustment', adjustment_domain),
@@ -256,7 +310,11 @@ class Dashboard(models.AbstractModel):
             if report not in specifications:
                 raise ValidationError(_('Unknown export report.'))
             model, columns = specifications[report]
-            domain = self._ledger_domain(f) if model == 'gt.cw.ledger' else self._base(f)
+            domain = self._ledger_domain(f) if model == 'gt.cw.ledger' else self._base(
+                {k: v for k, v in f.items() if model != 'gt.cw.exception' or k != 'package_id'})
+            if model == 'gt.cw.exception' and f.get('package_id'):
+                domain += ['|', ('source_package_id', '=', f['package_id']),
+                           ('destination_package_id', '=', f['package_id'])]
             if model != 'gt.cw.ledger':
                 if f.get('warehouse_id') or f.get('location_id'):
                     if model == 'gt.cw.exception':
@@ -297,3 +355,30 @@ class DeliverySlip(models.Model):
         self.env['gt.cw.dashboard']._relation_access(events, ['product_id', 'lot_id', 'package_id', 'result_package_id'])
         return [dict(product=e.product_id.display_name, pieces=e.piece_quantity, weight_kg=e.weight_kg,
                      lot=e.lot_name_snapshot or '', package=e.source_package_snapshot or '') for e in events]
+
+
+class LedgerReporting(models.Model):
+    _inherit = 'gt.cw.ledger'
+
+    report_net_kg = fields.Float('Net Company Change (KG)', compute='_report_metrics', store=True, digits=(24, 9))
+    report_absolute_variance_kg = fields.Float('Absolute Variance (KG)', compute='_report_metrics', store=True, digits=(24, 9))
+    report_variance_percent = fields.Float('Variance (%)', compute='_report_metrics', aggregator=False)
+    report_category_id = fields.Many2one(related='product_id.categ_id', store=True, string='Product Category')
+    report_warehouse_id = fields.Many2one(related='location_id.warehouse_id', store=True, string='Source Warehouse')
+    report_destination_warehouse_id = fields.Many2one(related='location_dest_id.warehouse_id', store=True,
+                                                     string='Destination Warehouse')
+
+    @api.depends('transaction_type', 'weight_kg', 'signed_weight_delta_kg', 'location_id.usage',
+                 'location_dest_id.usage', 'expected_weight_kg', 'variance_weight_kg')
+    def _report_metrics(self):
+        for event in self:
+            comparable = event.transaction_type in COMPARABLE
+            if event.transaction_type in ('opening', 'inventory', 'correction'):
+                net = event.signed_weight_delta_kg
+            else:
+                net = event.weight_kg * (int(event.location_dest_id.usage == 'internal') -
+                                         int(event.location_id.usage == 'internal'))
+            event.report_net_kg = net
+            event.report_absolute_variance_kg = abs(event.variance_weight_kg) if comparable else 0
+            event.report_variance_percent = (event.variance_weight_kg / event.expected_weight_kg * 100
+                                             if comparable and event.expected_weight_kg else 0)

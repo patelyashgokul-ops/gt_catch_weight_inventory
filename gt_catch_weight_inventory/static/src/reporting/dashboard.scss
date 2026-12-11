@@ -1,0 +1,12 @@
+.o_gt_cw_dashboard {
+    background: var(--o-view-background-color, #f5f7fa);
+    .cw-panel { background: var(--o-control-panel-background-color, var(--o-view-background-color, white)); border: 1px solid var(--border-color, #dce2e9); border-radius: 10px; padding: 20px; color: inherit; }
+    .cw-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; }
+    .cw-kpis .cw-panel { text-align: left; }
+    .cw-kpis span { display: block; font-size: 13px; }
+    .cw-kpis strong { display: block; font-size: 28px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+    .cw-kpis small { font-size: 14px; }
+    .cw-distribution { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; }
+    th { white-space: nowrap; }
+    .form-select { max-width: 240px; }
+}
