@@ -86,7 +86,9 @@ class Dashboard(models.AbstractModel):
         return domain
 
     def _locations(self, f):
-        domain = [('company_id', '=', f['company_id']), ('usage', '=', 'internal'), ('scrap_location', '=', False)]
+        # In this Odoo 20 source scrap destinations use usage='inventory'; there
+        # is no legacy stock.location.scrap_location Boolean.
+        domain = [('company_id', '=', f['company_id']), ('usage', '=', 'internal')]
         if f.get('warehouse_id'):
             warehouse = self.env['stock.warehouse'].browse(f['warehouse_id'])
             domain.append(('id', 'child_of', warehouse.view_location_id.id))
@@ -410,6 +412,8 @@ class LedgerReporting(models.Model):
 
     report_net_kg = fields.Float('Net Company Change (KG)', compute='_report_metrics', store=True, digits=(24, 9))
     report_absolute_variance_kg = fields.Float('Absolute Variance (KG)', compute='_report_metrics', store=True, digits=(24, 9))
+    report_movement_kg = fields.Float('Movement Volume (KG)', compute='_report_metrics', store=True, digits=(24, 9),
+        help='One measured stock movement, once. Opening and inventory correction totals are excluded.')
     report_variance_percent = fields.Float('Variance (%)', compute='_report_percent', aggregator=False)
     report_category_id = fields.Many2one(related='product_id.categ_id', store=True, string='Product Category')
     report_warehouse_id = fields.Many2one(related='location_id.warehouse_id', store=True, string='Source Warehouse')
@@ -445,6 +449,7 @@ class LedgerReporting(models.Model):
                 net = event.weight_kg * (int(event.location_dest_id.usage == 'internal') -
                                          int(event.location_id.usage == 'internal'))
             event.report_net_kg = net
+            event.report_movement_kg = event.weight_kg if comparable else 0
             event.report_absolute_variance_kg = abs(event.variance_weight_kg) if comparable else 0
 
     @api.depends('transaction_type', 'expected_weight_kg', 'variance_weight_kg')
