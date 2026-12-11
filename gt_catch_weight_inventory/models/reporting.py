@@ -521,7 +521,7 @@ class LedgerReporting(models.Model):
             event.report_variance_direction = ('negative' if event.variance_weight_kg < 0 else
                                                 'positive' if event.variance_weight_kg > 0 else 'zero')
             event.report_has_exception = bool(event.exception_id)
-            types = event.exception_id.exception_types or ''
+            types = (event.exception_id.exception_types or '').lower()
             event.report_out_of_tolerance = 'below_minimum' in types or 'above_maximum' in types
 
     @api.depends('original_ledger_id', 'cumulative_returned_pieces', 'cumulative_returned_weight_kg')
