@@ -136,6 +136,12 @@ class TestRelease(CatchWeightCase):
         result = config.load(['.id', 'state'], [[str(config.id), 'active']])
         self.assertFalse(result['ids'])
         self.assertTrue(any(m['type'] == 'error' for m in result['messages']))
+        result = self.configs.with_context(context).load(
+            ['product_id/.id', 'company_id/.id', 'nominal_weight_per_piece', 'state'],
+            [[str(self.normal_product.id), str(self.company.id), '10', 'active']])
+        self.assertFalse(result['ids'])
+        self.assertTrue(any(m['type'] == 'error' for m in result['messages']))
+        self.assertFalse(self.configs.search([('product_id', '=', self.normal_product.id)]))
         self.assert_stock(self.location, 10, 100)
 
     def test_release_each_movement_late_failure_and_safe_retry(self):
