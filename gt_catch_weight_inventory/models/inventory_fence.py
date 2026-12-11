@@ -1,5 +1,6 @@
 """Fence stock changes before checking whether configuration is operational."""
 from odoo import api, models
+from .stock_engine import IDENTITY, INPUT
 
 
 class FencedMove(models.Model):
@@ -14,6 +15,12 @@ class FencedMove(models.Model):
 
 class FencedMoveLine(models.Model):
     _inherit = 'stock.move.line'
+
+    def write(self, values):
+        result = super().write(values)
+        if (IDENTITY | INPUT) & values.keys():
+            self.env['gt.cw.exception']._invalidate_lines(self)
+        return result
 
     def _action_done(self):
         self.env['gt.cw.stock.revision']._acquire([(l.company_id.id, l.product_id.id) for l in self])

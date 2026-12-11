@@ -24,9 +24,9 @@ class StockLocation(models.Model):
         if {'usage', 'company_id', 'scrap_location', 'location_id', 'active'} & vals.keys():
             affected = self.search([('id', 'child_of', self.ids)])
             self.env['gt.cw.metadata']._acquire(affected)
-            if (self.env['gt.cw.balance'].sudo().search_count([('location_id', 'in', self.ids)], limit=1)
+            if (self.env['gt.cw.balance'].sudo().search_count([('location_id', 'in', affected.ids)], limit=1)
                     or self.env['gt.cw.ledger'].sudo().search_count([
-                        '|', ('location_id', 'in', self.ids), ('location_dest_id', 'in', self.ids)], limit=1)):
+                        '|', ('location_id', 'in', affected.ids), ('location_dest_id', 'in', affected.ids)], limit=1)):
                 raise ValidationError(_('Locations with catch-weight stock or history cannot change inventory identity.'))
         return super().write(vals)
 
@@ -48,6 +48,8 @@ class StockPackage(models.Model):
                 target_id = vals.get(name, self.env.context.get('default_' + name))
                 if target_id:
                     targets |= self.browse(target_id)
+        if targets:
+            self.env['gt.cw.metadata']._acquire(targets)
         if targets and targets._cw_protected_identity():
             raise ValidationError(_('Nesting packages into a catch-weight container is unsupported.'))
         with self.env.cr.savepoint():

@@ -4,6 +4,7 @@ Private ORM calls below are execution capabilities, never context privileges.
 """
 import hashlib
 import json
+from contextvars import ContextVar
 from functools import wraps
 
 from odoo import _, api, fields, models
@@ -12,6 +13,20 @@ from odoo.exceptions import AccessError, ValidationError
 from .foundation import ProtectedWeightRecord
 from .stock_engine import canonical
 from .weight import number
+
+_POSTING_REQUEST = ContextVar('cw_posting_request', default=None)
+
+
+def posting(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        self.ensure_one()
+        token = _POSTING_REQUEST.set((self._name, self.id))
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            _POSTING_REQUEST.reset(token)
+    return wrapped
 
 
 def atomic(method):
@@ -51,6 +66,8 @@ class StockRevision(models.Model):
                     SET revision=gt_cw_stock_revision.revision + %s''',
                     [company, product, int(changed), int(changed)])
         self.env.invalidate_all()
+        if changed:
+            self.env['gt.cw.inventory']._invalidate_products(identities)
 
     def _version(self, company, product):
         self.env.cr.execute('SELECT revision FROM gt_cw_stock_revision WHERE company_id=%s AND product_id=%s',
@@ -62,6 +79,19 @@ class StockRevision(models.Model):
 class InventoryService(models.AbstractModel):
     _name = 'gt.cw.inventory'
     _description = 'Private Inventory Control Service'
+
+    def _invalidate_products(self, identities):
+        for company, product in sorted(set(identities)):
+            if not company or not product:
+                continue
+            for model in ('gt.cw.opening', 'gt.cw.adjustment', 'gt.cw.exception'):
+                # Restricted technical invalidation only. No approval/posting
+                # privilege is elevated, and no foreign record data is returned.
+                requests = self.env[model].sudo().search([('company_id', '=', company),
+                    ('product_id', '=', product), ('state', 'in', ['submitted', 'under_review', 'approved'])])
+                for request in requests:
+                    if _POSTING_REQUEST.get() != (request._name, request.id):
+                        request._invalidate()
 
     def _lock(self, config, controls=None, lines=None):
         self.env['gt.cw.stock.revision']._acquire([(config.company_id.id, config.product_id.id)])
@@ -185,6 +215,28 @@ class ControlRequest(models.AbstractModel):
     def _set(self, values):
         return super(ControlRequest, self).write(values)
 
+    def _initial_state(self):
+        return 'draft'
+
+    def _editable_states(self):
+        return ('draft',)
+
+    def _review_states(self):
+        return ('submitted',)
+
+    def _invalidate(self):
+        self.ensure_one()
+        if self.state not in ('submitted', 'under_review', 'approved'):
+            return
+        self._set({'state': 'invalidated' if self._name == 'gt.cw.exception' else 'stale',
+                   'approved_by_id': False, 'approved_at': False})
+        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Snapshot invalidated. Fresh measurements and independent review are required.'))
+        reviewer = self.assigned_user_id
+        if (reviewer.active and self.company_id in reviewer.company_ids
+                and reviewer.has_group('gt_catch_weight_inventory.group_cw_manager')):
+            self.activity_schedule('mail.mail_activity_data_todo', user_id=reviewer.id,
+                                   summary=_('Inventory snapshot invalidated'))
+
     @api.model_create_multi
     @atomic
     def create(self, vals_list):
@@ -193,7 +245,7 @@ class ControlRequest(models.AbstractModel):
         for original in vals_list:
             if set(original) - allowed:
                 raise AccessError(_('Request audit, snapshot and state fields are server controlled.'))
-        values = [dict(v, state='draft', requested_by_id=self.env.uid, approved_by_id=False,
+        values = [dict(v, state=self._initial_state(), requested_by_id=self.env.uid, approved_by_id=False,
                        approved_at=False, posted_by_id=False, posted_at=False, reviewed_by_id=False,
                        snapshot_identifier=False) for v in vals_list]
         records = super(ControlRequest, no_client_defaults(self)).create(values)
@@ -209,12 +261,12 @@ class ControlRequest(models.AbstractModel):
         self._authorize()
         if set(values) - {'assigned_user_id', 'reason', 'notes', 'measurement_date', 'rejection_reason'}:
             raise AccessError(_('Request identity, audit and state fields are server controlled.'))
-        if set(values) == {'rejection_reason'} and all(r.state == 'submitted' for r in self):
+        if set(values) == {'rejection_reason'} and all(r.state in r._review_states() for r in self):
             self._authorize(manager=True)
             if any(self.env.user != r.assigned_user_id or self.env.user == r.requested_by_id for r in self):
                 raise AccessError(_('Only the assigned independent reviewer may enter the rejection decision.'))
             return super().write(values)
-        if any(r.state != 'draft' for r in self):
+        if any(r.state not in r._editable_states() for r in self):
             raise ValidationError(_('Submitted and completed requests are immutable; cancel and prepare a fresh request.'))
         return super().write(values)
 
@@ -246,20 +298,23 @@ class ControlRequest(models.AbstractModel):
     def action_check_snapshot(self):
         self._authorize()
         self._lock()
-        if self.state not in ('submitted', 'approved'):
+        if self.state in ('stale', 'invalidated'):
+            return True
+        if self.state not in ('submitted', 'under_review', 'approved'):
             raise ValidationError(_('Only a pending snapshot can be checked.'))
-        if self.snapshot_identifier != self._current_snapshot():
-            self._set({'state': 'stale', 'approved_by_id': False, 'approved_at': False})
-            self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Snapshot invalidated. Prepare fresh measurements.'))
-            self.activity_schedule('mail.mail_activity_data_todo', user_id=self.assigned_user_id.id,
-                                   summary=_('Inventory snapshot invalidated'))
+        try:
+            current = self.snapshot_identifier == self._current_snapshot()
+        except ValidationError:
+            current = False
+        if not current:
+            self._invalidate()
         return True
 
     @atomic
     def action_submit(self):
         self._authorize()
         self._lock()
-        if self.state != 'draft':
+        if self.state not in self._editable_states():
             raise ValidationError(_('Only draft requests can be submitted.'))
         self._reviewer()
         if not self.reason or len(self.reason.strip()) < 10:
@@ -274,7 +329,7 @@ class ControlRequest(models.AbstractModel):
         self._authorize(manager=True)
         self._lock()
         self._reviewer()
-        if self.state != 'submitted' or self.env.user != self.assigned_user_id or self.env.user == self.requested_by_id:
+        if self.state not in self._review_states() or self.env.user != self.assigned_user_id or self.env.user == self.requested_by_id:
             raise AccessError(_('Only the assigned independent manager may approve a submitted request.'))
         self._validate_snapshot()
         self._validate_lines()
@@ -287,7 +342,7 @@ class ControlRequest(models.AbstractModel):
         self._authorize(manager=True)
         self._lock()
         self._reviewer()
-        if self.state != 'submitted' or self.env.user != self.assigned_user_id or not self.rejection_reason:
+        if self.state not in self._review_states() or self.env.user != self.assigned_user_id or not self.rejection_reason:
             raise ValidationError(_('A submitted request, assigned reviewer and rejection reason are required.'))
         self._set({'state': 'rejected', 'reviewed_by_id': self.env.uid})
         self.activity_feedback(['mail.mail_activity_data_todo'], feedback=self.rejection_reason)
@@ -296,7 +351,7 @@ class ControlRequest(models.AbstractModel):
     def action_cancel(self):
         self._authorize()
         self._lock()
-        if self.state not in ('draft', 'submitted', 'approved', 'stale', 'rejected'):
+        if self.state not in ('draft', 'detected', 'submitted', 'under_review', 'approved', 'stale', 'invalidated', 'rejected'):
             raise ValidationError(_('Posted requests cannot be cancelled.'))
         if self.env.user != self.requested_by_id:
             self._authorize(manager=True)
@@ -336,8 +391,7 @@ class Opening(models.Model):
         self.line_ids._validate_measurements()
 
     def action_post(self):
-        self._authorize(manager=True)
-        raise ValidationError(_('Production activation remains disabled: Phase 4 integration and concurrency acceptance are not yet verified.'))
+        return self._post_verified()
 
 
 class ControlLine(models.Model):
@@ -515,10 +569,7 @@ class Adjustment(models.Model):
                 raise ValidationError(_('Weight-only corrections preserve standard pieces.'))
 
     def action_post(self):
-        self._authorize(manager=True)
-        # No generic quant bypass is exposed while the exact standard inventory
-        # move integration contract is still under development.
-        raise ValidationError(_('Adjustment posting remains disabled pending verified atomic standard inventory integration.'))
+        return self._post_verified()
 
 
 class ControlLedger(models.Model):

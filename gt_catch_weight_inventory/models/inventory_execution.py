@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
-from .inventory_control import atomic, no_client_defaults
+from .inventory_control import atomic, no_client_defaults, posting
 from .foundation import ProtectedWeightRecord
 from .stock_engine import StockMoveLine, _QUANT_SCOPE, canonical, completion_scope
 from .config import CatchWeightConfig
@@ -47,6 +47,7 @@ class OpeningExecution(models.Model):
     _inherit = 'gt.cw.opening'
 
     @atomic
+    @posting
     def _post_verified(self):
         self._authorize(manager=True)
         self._lock()
@@ -177,6 +178,7 @@ class AdjustmentExecution(models.Model):
     _inherit = 'gt.cw.adjustment'
 
     @atomic
+    @posting
     def _post_verified(self):
         """Private, still unreachable through the disabled public posting action."""
         self._authorize(manager=True)

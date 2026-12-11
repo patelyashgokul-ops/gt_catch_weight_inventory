@@ -91,6 +91,7 @@ class CatchWeightConfig(models.Model):
             vals['active'] = True
         result = super().write(vals)
         self._validate_configuration()
+        self.env['gt.cw.inventory']._invalidate_products([(c.company_id.id, c.product_id.id) for c in self])
         return result
 
     def unlink(self):

@@ -445,6 +445,7 @@ class StockMoveLine(models.Model):
                 raise ValidationError(_('Posted catch-weight measurements are immutable.'))
             super(StockMoveLine, line).write({'cw_actual_weight': 0, 'cw_actual_weight_kg': 0,
                                             'cw_measured_by_id': False, 'cw_measured_at': False})
+        self.env['gt.cw.exception']._invalidate_lines(self)
 
     def _cw_authorize_measurement(self):
         self.check_access('write')
