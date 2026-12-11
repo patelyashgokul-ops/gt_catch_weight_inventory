@@ -45,7 +45,8 @@ class TestReleaseBrowser(CatchWeightCase, HttpCase):
                 }
                 const buttonName = %s;
                 if (buttonName) {
-                    const visible = name => [...document.querySelectorAll('button[name="' + name + '"]')].find(el => el.getClientRects().length && !el.disabled);
+                    const present = name => [...document.querySelectorAll('button[name="' + name + '"]')].find(el => el.getClientRects().length);
+                    const visible = name => { const node = present(name); return node && !node.disabled ? node : null; };
                     for (let i = 0; i < 100 && !visible(buttonName); i++) await pause(200);
                     if (!visible(buttonName)) throw new Error('Authorized workflow button missing: ' + buttonName);
                     visible(buttonName).click();
@@ -53,8 +54,13 @@ class TestReleaseBrowser(CatchWeightCase, HttpCase):
                     for (let i = 0; i < 150; i++) {
                         if (document.querySelector('.o_error_dialog')) throw new Error('Workflow raised an application error');
                         const process = visible('process');
-                        if (process && document.querySelector('.modal')) { process.click(); await pause(500); }
-                        if (!visible(buttonName)) break;
+                        if (process && document.querySelector('.modal')) { process.click(); await pause(500); continue; }
+                        // A disabled button only means its RPC is pending.
+                        // Wait for actual refresh and any backorder dialog.
+                        if (!present(buttonName) && !document.querySelector('.modal')) {
+                            await pause(500);
+                            if (!present(buttonName) && !document.querySelector('.modal')) break;
+                        }
                         if (i === 149) throw new Error('Workflow button did not complete: ' + buttonName);
                         await pause(200);
                     }
@@ -73,6 +79,7 @@ class TestReleaseBrowser(CatchWeightCase, HttpCase):
                     await pause(500);
                 }
                 if (document.querySelector('.o_error_dialog')) throw new Error('Release screen error dialog');
+                if (buttonName && document.querySelector('.modal')) throw new Error('Workflow confirmation is still pending');
                 console.log('test successful');
             })();
         """ % (json.dumps(expected), json.dumps(button), json.dumps(field))
