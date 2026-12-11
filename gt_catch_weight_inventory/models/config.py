@@ -35,9 +35,10 @@ class CatchWeightConfig(models.Model):
     _company_product_unique = models.Constraint('UNIQUE(company_id, product_id)', 'A configuration already exists for this company and product, including archived records.')
 
     def _authorize(self, companies):
-        if not self.env.user.has_group('gt_catch_weight_inventory.group_cw_manager') and not self.env.su:
+        if self.env.uid != 1 and not self.env.user.has_group('gt_catch_weight_inventory.group_cw_manager'):
             raise AccessError(_("Only Catch-Weight Managers may manage configuration."))
-        if set(companies) - set(self.env.companies.ids):
+        actor = self if self.env.uid == 1 else self.sudo(False)
+        if set(companies) - set(actor.env.companies.ids):
             raise AccessError(_("Configuration company is not authorized in this session."))
 
     def _has_history(self):

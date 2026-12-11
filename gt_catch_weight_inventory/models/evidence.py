@@ -19,7 +19,8 @@ class InventoryEvidence(models.Model):
                 if model in REQUESTS and identifier]
 
     def _cw_parent(self, model, identifier, operation='read', editable=False):
-        parent = self.env[model].sudo(False).browse(identifier).exists()
+        records = self.env[model] if self.env.uid == 1 else self.env[model].sudo(False)
+        parent = records.browse(identifier).exists()
         if not parent:
             raise AccessError(_('Inventory evidence requires an existing controlled record.'))
         parent.check_access(operation)
