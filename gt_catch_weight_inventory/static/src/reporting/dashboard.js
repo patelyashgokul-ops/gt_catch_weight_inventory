@@ -63,6 +63,7 @@ export class CatchWeightDashboard extends Component {
         return this.load();
     }
     showDiscrepancies() { this.state.filters.discrepancies_only = true; return this.load(); }
+    changeExport(event) { this.state.exportReport = event.target.value; }
     number(value) { return value === null || value === undefined ? "Unknown" : value.toLocaleString(undefined, {maximumFractionDigits: 2}); }
     weight(value) { return value === null || value === undefined ? "Unknown" : this.number(value * this.state.data.factor); }
     open(key) { return this.action.doAction(this.state.data.actions[key]); }
