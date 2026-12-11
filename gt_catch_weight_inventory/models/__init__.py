@@ -11,3 +11,4 @@ from . import inventory_execution
 from . import exception
 from . import metadata_fence
 from . import evidence
+from . import reporting

@@ -1,0 +1,299 @@
+"""Read-only reporting over authoritative ORM records; no posting shortcuts."""
+import csv
+import io
+from datetime import datetime, time, timedelta
+
+import pytz
+
+from odoo import _, api, fields, models
+from odoo.exceptions import AccessError, ValidationError
+
+
+COMPARABLE = ['receipt', 'delivery', 'internal', 'customer_return', 'vendor_return', 'scrap']
+IDENTITY = ['company_id', 'product_id', 'location_id', 'lot_id', 'package_id']
+MAX_ROWS = 10000
+
+
+class Dashboard(models.AbstractModel):
+    _name = 'gt.cw.dashboard'
+    _description = 'Authorized Catch-Weight Reporting'
+
+    def _authorize(self):
+        if not any(self.env.user.has_group('gt_catch_weight_inventory.' + group) for group in
+                   ('group_cw_operator', 'group_cw_supervisor', 'group_cw_manager', 'group_cw_auditor')):
+            raise AccessError(_('Catch-weight reporting access is required.'))
+        self.env['gt.cw.config'].check_access('read')
+
+    def _filters(self, filters=None):
+        self._authorize()
+        filters = dict(filters or {})
+        allowed = {'company_id', 'warehouse_id', 'location_id', 'product_id', 'category_id',
+                   'lot_id', 'package_id', 'movement_type', 'date_from', 'date_to', 'unit'}
+        if set(filters) - allowed:
+            raise ValidationError(_('Unknown report filter.'))
+        filters['company_id'] = filters.get('company_id') or self.env.company.id
+        if type(filters['company_id']) is not int or filters['company_id'] not in self.env.companies.ids:
+            raise AccessError(_('Select an authorized active company.'))
+        for key, model in [('warehouse_id', 'stock.warehouse'), ('location_id', 'stock.location'),
+                           ('product_id', 'product.product'), ('category_id', 'product.category'),
+                           ('lot_id', 'stock.lot'), ('package_id', 'stock.package')]:
+            if not filters.get(key):
+                continue
+            if type(filters[key]) is not int or filters[key] <= 0:
+                raise ValidationError(_('Report references must be positive record identifiers.'))
+            record = self.env[model].browse(filters[key]).exists()
+            if not record:
+                raise ValidationError(_('Report filter is unavailable.'))
+            record.check_access('read')
+            if 'company_id' in record._fields and record.company_id and record.company_id.id != filters['company_id']:
+                raise AccessError(_('Report filter company does not match.'))
+        if filters.get('unit', 'kg') not in ('kg', 'lb'):
+            raise ValidationError(_('Select KG or LB.'))
+        if filters.get('movement_type') and filters['movement_type'] not in dict(
+                self.env['gt.cw.ledger']._fields['transaction_type'].selection):
+            raise ValidationError(_('Unknown movement type.'))
+        for key in ('date_from', 'date_to'):
+            if filters.get(key):
+                try:
+                    filters[key] = fields.Date.to_string(fields.Date.to_date(filters[key]))
+                except (ValueError, TypeError):
+                    raise ValidationError(_('Use a valid calendar date.')) from None
+        if filters.get('date_from') and filters.get('date_to') and filters['date_from'] > filters['date_to']:
+            raise ValidationError(_('The start date must precede the end date.'))
+        return filters
+
+    def _base(self, f):
+        domain = [('company_id', '=', f['company_id'])]
+        for name in ('product_id', 'lot_id', 'package_id'):
+            if f.get(name):
+                domain.append((name, '=', f[name]))
+        if f.get('category_id'):
+            domain.append(('product_id.categ_id', 'child_of', f['category_id']))
+        return domain
+
+    def _locations(self, f):
+        domain = [('company_id', '=', f['company_id']), ('usage', '=', 'internal'), ('scrap_location', '=', False)]
+        if f.get('warehouse_id'):
+            warehouse = self.env['stock.warehouse'].browse(f['warehouse_id'])
+            domain.append(('id', 'child_of', warehouse.view_location_id.id))
+        if f.get('location_id'):
+            domain.append(('id', 'child_of', f['location_id']))
+        return self.env['stock.location'].search(domain)
+
+    def _ledger_domain(self, f):
+        domain = [('company_id', '=', f['company_id'])]
+        for name in ('product_id', 'lot_id'):
+            if f.get(name):
+                domain.append((name, '=', f[name]))
+        if f.get('category_id'):
+            domain.append(('product_id.categ_id', 'child_of', f['category_id']))
+        if f.get('package_id'):
+            domain += ['|', ('package_id', '=', f['package_id']), ('result_package_id', '=', f['package_id'])]
+        if f.get('warehouse_id') or f.get('location_id'):
+            locations = self._locations(f)
+            domain += ['|', ('location_id', 'in', locations.ids), ('location_dest_id', 'in', locations.ids)]
+        if f.get('movement_type'):
+            domain.append(('transaction_type', '=', f['movement_type']))
+        zone = pytz.timezone(self.env.context.get('tz') or self.env.user.tz or 'UTC')
+        for key, operator, offset in [('date_from', '>=', 0), ('date_to', '<', 1)]:
+            if f.get(key):
+                day = fields.Date.to_date(f[key]) + timedelta(days=offset)
+                boundary = zone.localize(datetime.combine(day, time.min)).astimezone(pytz.UTC).replace(tzinfo=None)
+                domain.append(('transaction_date', operator, fields.Datetime.to_string(boundary)))
+        return domain
+
+    def _relation_access(self, records, names):
+        # Related-model rules are independent of the source model's company rule.
+        for name in names:
+            if records:
+                records.mapped(name).check_access('read')
+
+    def _stock(self, f):
+        configs = self.env['gt.cw.config'].search([
+            ('company_id', '=', f['company_id']), ('state', '=', 'active'), ('active', '=', True)])
+        products = configs.product_id
+        products.check_access('read')
+        domain = self._base(f) + [('product_id', 'in', products.ids), ('location_id', 'in', self._locations(f).ids)]
+        groups = self.env['stock.quant']._read_group(domain + [('owner_id', '=', False)], IDENTITY,
+                                                     ['quantity:sum', 'reserved_quantity:sum'])
+        balances = self.env['gt.cw.balance'].search(domain, limit=MAX_ROWS + 1)
+        if len(groups) > MAX_ROWS or len(balances) > MAX_ROWS:
+            raise ValidationError(_('Report exceeds 10,000 identities. Narrow the filters.'))
+        for position, model in enumerate(['res.company', 'product.product', 'stock.location', 'stock.lot', 'stock.package']):
+            self.env[model].browse(list({row[position].id for row in groups if row[position]})).check_access('read')
+        self._relation_access(balances, IDENTITY)
+        stock = {tuple(d.id for d in row[:5]): (row[5], row[6]) for row in groups}
+        weights = {tuple(b[name].id for name in IDENTITY): b for b in balances}
+        config_by_product = {c.product_id.id: c for c in configs}
+        rows = []
+        for key in sorted(stock.keys() | weights.keys()):
+            qty, reserved = stock.get(key, (0, 0))
+            balance = weights.get(key)
+            if not qty and not reserved and (not balance or not balance.weight_kg):
+                continue
+            product = self.env['product.product'].browse(key[1])
+            location = self.env['stock.location'].browse(key[2])
+            warehouse = location.warehouse_id
+            warehouse.check_access('read')
+            expected = qty * config_by_product[product.id].nominal_weight_per_piece
+            kg = balance.weight_kg if balance else None
+            status = 'current_balance'
+            if kg is None:
+                status = 'missing_weight'
+            elif qty < 0 or reserved < 0 or reserved > qty:
+                status = 'invalid_pieces'
+            elif (not qty and kg) or (qty and not kg):
+                status = 'inconsistent_balance'
+            rows.append(dict(company_id=key[0], product_id=key[1], location_id=key[2], lot_id=key[3],
+                package_id=key[4], warehouse_id=warehouse.id, product=product.display_name,
+                category=product.categ_id.display_name, location=location.display_name,
+                warehouse=warehouse.display_name or _('Outside configured warehouse'),
+                lot=self.env['stock.lot'].browse(key[3]).display_name if key[3] else '',
+                package=self.env['stock.package'].browse(key[4]).display_name if key[4] else '',
+                pieces=qty, reserved=reserved, unreserved=qty-reserved, weight_kg=kg,
+                average_kg=kg / qty if qty and kg is not None else None, expected_kg=expected,
+                difference_kg=kg-expected if kg is not None else None, status=status,
+                balance_id=balance.id if balance else False,
+                last_movement=fields.Datetime.to_string(balance.last_movement_date) if balance else False))
+        return rows, configs.filtered(lambda c: (not f.get('product_id') or c.product_id.id == f['product_id'])
+            and (not f.get('category_id') or c.product_id in self.env['product.product'].search([
+                ('id', 'in', products.ids), ('categ_id', 'child_of', f['category_id'])])) )
+
+    def _action(self, model, domain):
+        return {'type': 'ir.actions.act_window', 'name': _('Catch-Weight Report'), 'res_model': model,
+                'view_mode': 'list,form', 'domain': domain, 'context': {'create': False}}
+
+    @api.model
+    def get_dashboard(self, filters=None):
+        f = self._filters(filters)
+        rows, configs = self._stock(f)
+        ledger = self.env['gt.cw.ledger']
+        domain = self._ledger_domain(f)
+        # Aggregate in PostgreSQL under ORM ACLs/rules, never fetch complete history.
+        grouped = ledger._read_group(domain, ['transaction_type'],
+            ['piece_quantity:sum', 'weight_kg:sum', 'signed_weight_delta_kg:sum', '__count'])
+        movements = {kind: dict(pieces=pieces, weight_kg=kg, correction_kg=delta, count=count)
+                     for kind, pieces, kg, delta, count in grouped}
+        variance_domain = domain + [('transaction_type', 'in', COMPARABLE)]
+        expected, actual = ledger._read_group(variance_domain, [], ['expected_weight_kg:sum', 'weight_kg:sum'])[0]
+        negative = ledger._read_group(variance_domain + [('variance_weight_kg', '<', 0)], [],
+                                      ['variance_weight_kg:sum', '__count'])[0]
+        positive = ledger._read_group(variance_domain + [('variance_weight_kg', '>', 0)], [],
+                                      ['variance_weight_kg:sum', '__count'])[0]
+        work = [('company_id', '=', f['company_id']), ('product_id', 'in', configs.product_id.ids)]
+        # Opening requests include pending configurations; no operational-product restriction.
+        opening_domain = [('company_id', '=', f['company_id']), ('state', 'in', ['draft', 'submitted', 'approved'])]
+        if f.get('product_id'):
+            opening_domain.append(('product_id', '=', f['product_id']))
+        exception_domain = work + [('state', 'in', ['detected', 'submitted', 'under_review', 'approved']),
+                                    ('classification', '=', 'business')]
+        adjustment_domain = work + [('state', 'in', ['submitted', 'approved'])]
+        actions = {'products': self._action('gt.cw.config', [('id', 'in', configs.ids)]),
+                   'exceptions': self._action('gt.cw.exception', exception_domain),
+                   'corrections': self._action('gt.cw.adjustment', adjustment_domain),
+                   'openings': self._action('gt.cw.opening', opening_domain),
+                   'movements': self._action('gt.cw.ledger', domain)}
+        recent = ledger.search(domain, limit=8)
+        self._relation_access(recent, ['product_id', 'location_id', 'location_dest_id', 'lot_id', 'package_id',
+                                       'result_package_id', 'picking_id'])
+        distribution = {}
+        for row in rows:
+            for dimension in ('product', 'warehouse', 'location'):
+                label = row[dimension]
+                bucket = distribution.setdefault(dimension, {}).setdefault(label, {'pieces': 0, 'weight_kg': 0})
+                bucket['pieces'] += row['pieces']
+                bucket['weight_kg'] += row['weight_kg'] or 0
+        factor = 1 if f.get('unit', 'kg') == 'kg' else 1 / 0.45359237
+        return dict(filters=f, current_label=_('Current stock — not historical inventory'), unit=f.get('unit', 'kg').upper(),
+            factor=factor, active_products=len(configs), pieces=sum(r['pieces'] for r in rows),
+            known_weight_kg=sum(r['weight_kg'] or 0 for r in rows),
+            incomplete=any(r['status'] != 'current_balance' for r in rows),
+            discrepancies=sum(r['status'] != 'current_balance' for r in rows),
+            pending_exceptions=self.env['gt.cw.exception'].search_count(exception_domain),
+            pending_corrections=self.env['gt.cw.adjustment'].search_count(adjustment_domain),
+            pending_openings=self.env['gt.cw.opening'].search_count(opening_domain),
+            movements=movements, variance=dict(expected_kg=expected, actual_kg=actual, net_kg=actual-expected,
+                absolute_kg=positive[0]-negative[0], percent=(actual-expected)/expected*100 if expected else None,
+                underweight=negative[1], overweight=positive[1]), distribution=distribution,
+            rows=rows[:100], row_count=len(rows), actions=actions,
+            recent=[dict(id=e.id, reference=e.source_reference or e.transaction_uid, product=e.product_id.display_name,
+                         kind=e.transaction_type, pieces=e.piece_quantity, weight_kg=e.weight_kg) for e in recent])
+
+    @api.model
+    def get_stock_register(self, filters=None, offset=0, limit=100):
+        f = self._filters(filters)
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 500:
+            raise ValidationError(_('Invalid report page.'))
+        rows, unused = self._stock(f)
+        return {'rows': rows[offset:offset+limit], 'count': len(rows)}
+
+    @api.model
+    def export_csv(self, report, filters=None):
+        f = self._filters(filters)
+        if report == 'stock':
+            rows, unused = self._stock(f)
+            columns = ['product', 'category', 'warehouse', 'location', 'lot', 'package', 'pieces', 'reserved',
+                       'unreserved', 'weight_kg', 'average_kg', 'expected_kg', 'difference_kg', 'status', 'last_movement']
+            data = [[row.get(key) for key in columns] for row in rows]
+        else:
+            specifications = {
+                'movements': ('gt.cw.ledger', ['transaction_uid', 'transaction_date', 'product_id', 'transaction_type',
+                    'location_id', 'location_dest_id', 'lot_id', 'package_id', 'result_package_id', 'piece_quantity',
+                    'weight_kg', 'signed_weight_delta_kg', 'original_measurement', 'original_uom_id', 'picking_id']),
+                'variance': ('gt.cw.ledger', ['transaction_date', 'product_id', 'transaction_type', 'piece_quantity',
+                    'nominal_weight_kg', 'expected_weight_kg', 'weight_kg', 'variance_weight_kg', 'measured_by_id']),
+                'corrections': ('gt.cw.control.line', ['adjustment_id', 'product_id', 'location_id', 'lot_id', 'package_id',
+                    'system_piece_quantity', 'counted_piece_quantity', 'piece_difference', 'system_weight_kg',
+                    'measured_weight_kg', 'weight_difference_kg', 'ledger_id']),
+                'returns': ('gt.cw.ledger', ['transaction_date', 'product_id', 'original_ledger_id', 'picking_id',
+                    'piece_quantity', 'weight_kg', 'cumulative_returned_pieces', 'cumulative_returned_weight_kg']),
+                'reconciliation': ('gt.cw.reconciliation.line', ['reconciliation_id', 'product_id', 'location_id',
+                    'lot_id', 'package_id', 'standard_piece_quantity', 'ledger_piece_quantity', 'balance_weight_kg',
+                    'ledger_weight_kg', 'system_status', 'physical_status', 'counted_at', 'counted_by_id',
+                    'counted_piece_quantity', 'physical_weight_kg']),
+                'exceptions': ('gt.cw.exception', ['name', 'product_id', 'state', 'classification', 'expected_weight_kg',
+                    'actual_weight_kg', 'variance_kg', 'requested_by_id', 'assigned_user_id', 'create_date'])}
+            if report not in specifications:
+                raise ValidationError(_('Unknown export report.'))
+            model, columns = specifications[report]
+            domain = self._ledger_domain(f) if model == 'gt.cw.ledger' else self._base(f)
+            if model != 'gt.cw.ledger':
+                if f.get('warehouse_id') or f.get('location_id'):
+                    if model == 'gt.cw.exception':
+                        domain += ['|', ('source_location_id', 'in', self._locations(f).ids),
+                                   ('destination_location_id', 'in', self._locations(f).ids)]
+                    else:
+                        domain.append(('location_id', 'in', self._locations(f).ids))
+            if report == 'variance':
+                domain.append(('transaction_type', 'in', COMPARABLE))
+            elif report == 'returns':
+                domain.append(('transaction_type', 'in', ['customer_return', 'vendor_return']))
+            elif report == 'corrections':
+                domain.append(('adjustment_id.state', '=', 'posted'))
+            records = self.env[model].search(domain, limit=MAX_ROWS + 1)
+            if len(records) > MAX_ROWS:
+                raise ValidationError(_('Export exceeds 10,000 rows. Narrow the filters.'))
+            self._relation_access(records, [c for c in columns if records._fields[c].type == 'many2one'])
+            data = [[r[c].display_name if records._fields[c].type == 'many2one' else r[c] for c in columns]
+                    for r in records]
+        output = io.StringIO(newline='')
+        writer = csv.writer(output, quoting=csv.QUOTE_ALL)
+        writer.writerow([c.replace('_', ' ').title() for c in columns])
+        for row in data:
+            writer.writerow([("'" + v if isinstance(v, str) and v.lstrip().startswith(('=', '+', '-', '@', '\t', '\r', '\n'))
+                              else '' if v is None or v is False else v) for v in row])
+        return {'filename': 'catch_weight_%s.csv' % report, 'content': '\ufeff' + output.getvalue()}
+
+
+class DeliverySlip(models.Model):
+    _inherit = 'stock.picking'
+
+    def _cw_delivery_details(self):
+        self.ensure_one()
+        self.check_access('read')
+        if self.state != 'done':
+            return []
+        events = self.env['gt.cw.ledger'].search([('picking_id', '=', self.id), ('transaction_type', '=', 'delivery')])
+        self.env['gt.cw.dashboard']._relation_access(events, ['product_id', 'lot_id', 'package_id', 'result_package_id'])
+        return [dict(product=e.product_id.display_name, pieces=e.piece_quantity, weight_kg=e.weight_kg,
+                     lot=e.lot_name_snapshot or '', package=e.source_package_snapshot or '') for e in events]
