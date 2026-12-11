@@ -221,3 +221,74 @@ class TestInventoryExecution(CatchWeightCase):
         self.assert_stock(self.location, 0, 0)
         m._action_done()
         self.assertEqual(approval.state, 'consumed')
+
+    def test_private_new_stock_identity_and_integrity_guard(self):
+        self.activate(0, 0)
+        request = self.env['gt.cw.adjustment'].with_user(self.operator).create({
+            'company_id': self.company.id, 'config_id': self.config.id, 'assigned_user_id': self.manager.id,
+            'reason': 'New independently counted physical stock identity', 'adjustment_type': 'dual'})
+        request.action_add_identity(self.location.id)
+        request.line_ids.write({'counted_piece_quantity': 10, 'measured_actual_weight': 99})
+        request.action_submit()
+        request.with_user(self.manager).action_approve()
+        request.with_user(self.manager)._post_verified()
+        self.assert_stock(self.location, 10, 99)
+        # Test-only corruption is detected, never concealed by a normal correction.
+        self.env.flush_all()
+        self.cr.execute('UPDATE gt_cw_balance SET weight_kg=98 WHERE product_id=%s', [self.product.id])
+        self.env.invalidate_all()
+        with self.assertRaises(ValidationError):
+            self.adjustment(10, 98)
+
+    def test_private_opening_failure_rolls_back_first_identity(self):
+        self.env['stock.quant'].create({'product_id': self.product.id, 'location_id': self.location.id, 'quantity': 10})
+        self.env['stock.quant'].create({'product_id': self.product.id, 'location_id': self.target.id, 'quantity': 10})
+        opening = self.env['gt.cw.opening'].with_user(self.operator).create({
+            'company_id': self.company.id, 'config_id': self.config.id, 'assigned_user_id': self.manager.id,
+            'reason': 'Opening two independently measured physical identities'})
+        opening.action_prepare()
+        opening.line_ids.write({'measured_actual_weight': 100})
+        opening.action_submit()
+        opening.with_user(self.manager).action_approve()
+        engine = type(self.env['gt.cw.engine'])
+        original = engine._create_ledger
+        count = 0
+        def fail_second(service, values):
+            nonlocal count
+            count += 1
+            if count == 2:
+                raise ValidationError('Injected second opening ledger failure')
+            return original(service, values)
+        with patch.object(engine, '_create_ledger', fail_second):
+            with self.assertRaises(ValidationError):
+                opening.with_user(self.manager)._post_verified()
+        self.assertEqual(self.config.state, 'pending')
+        self.assertFalse(self.env['gt.cw.balance'].search([('product_id', '=', self.product.id)]))
+        self.assertFalse(self.env['gt.cw.ledger'].search([('product_id', '=', self.product.id)]))
+        self.assertFalse(self.env['gt.cw.activation'].search([('config_id', '=', self.config.id)]))
+
+    def test_pending_real_stock_round_trip_stales_opening(self):
+        self.env['stock.quant'].create({'product_id': self.product.id, 'location_id': self.location.id, 'quantity': 10})
+        opening = self.env['gt.cw.opening'].with_user(self.operator).create({
+            'company_id': self.company.id, 'config_id': self.config.id, 'assigned_user_id': self.manager.id,
+            'reason': 'Opening before stock replacement at the same quantity'})
+        opening.action_prepare()
+        opening.line_ids.write({'measured_actual_weight': 100})
+        opening.action_submit()
+        unused, outbound, line = self.operation(10, None, source=self.location, dest=self.customer)
+        outbound._action_done()
+        unused, inbound, line = self.operation(10, None)
+        inbound._action_done()
+        opening.action_check_snapshot()
+        self.assertEqual(opening.state, 'stale')
+
+    def test_private_approval_does_not_override_weight_or_pieces(self):
+        self.activate(10, 100)
+        for qty, kg in ((10, 0), (0, 1), (1, -1)):
+            with self.assertRaises(ValidationError), self.cr.savepoint():
+                self.adjustment(qty, kg, 'dual')
+        request = self.adjustment(10, 99)
+        self.complete(1, 10)
+        with self.assertRaises(ValidationError):
+            request.with_user(self.manager)._post_verified()
+        self.assert_stock(self.location, 11, 110)

@@ -17,8 +17,7 @@ class WeightException(models.Model):
     _description = 'Measured Weight Exception Request'
     _inherit = 'gt.cw.request'
 
-    state = fields.Selection([(s, s.title()) for s in ('draft', 'submitted', 'approved', 'rejected',
-        'cancelled', 'stale', 'consumed')], default='draft', required=True, copy=False)
+    state = fields.Selection(selection_add=[('consumed', 'Consumed')], ondelete={'consumed': 'restrict'})
     move_line_id = fields.Many2one('stock.move.line', required=True, check_company=True, ondelete='restrict')
     picking_id = fields.Many2one(related='move_line_id.picking_id')
     move_id = fields.Many2one(related='move_line_id.move_id')
@@ -28,7 +27,7 @@ class WeightException(models.Model):
     maximum_weight_kg = fields.Float(readonly=True, digits=(24, 9))
     variance_kg = fields.Float(readonly=True, digits=(24, 9))
     exception_types = fields.Char(readonly=True)
-    approval_reason = fields.Text(related='reason')
+    approval_reason = fields.Text('Exception Business Reason', related='reason')
     snapshot_payload = fields.Text(readonly=True)
     consumed_at = fields.Datetime(readonly=True, copy=False)
     consumed_ledger_id = fields.Many2one('gt.cw.ledger', readonly=True, check_company=True, ondelete='restrict')

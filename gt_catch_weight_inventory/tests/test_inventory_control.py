@@ -208,3 +208,56 @@ class TestInventoryControl(CatchWeightCase):
         moves = self.env['stock.move'].search([('product_id', '=', self.normal_product.id), ('is_inventory', '=', True)])
         self.assertEqual(len(moves), 2)
         self.assertTrue(all(m.state == 'done' for m in moves))
+
+    def test_context_defaults_cannot_activate_or_forge_measurements(self):
+        product = self.make_product('No default activation')
+        config = self.configs.with_context(default_state='active', default_activation_date='2026-01-01').create(
+            self.config_values(product_id=product.id))
+        self.assertEqual(config.state, 'draft')
+        self.assertFalse(config.activation_date)
+        self.stock(1)
+        opening = self.requests.with_context(default_measured_actual_weight=99,
+            default_measured_weight_kg=99, default_measured_by_id=self.manager.id,
+            default_measured_at='2026-01-01').create({'company_id': self.company.id,
+                'config_id': self.config.id, 'assigned_user_id': self.manager.id,
+                'reason': 'Fresh independent physical stock measurement'})
+        opening.action_prepare()
+        self.assertFalse(opening.line_ids.measured_at)
+        self.assertFalse(opening.line_ids.measured_weight_kg)
+        with self.assertRaises(ValidationError):
+            opening.action_submit()
+
+    def test_physical_reconciliation_records_differences_without_correction(self):
+        self.stock(10)
+        self.seed_balance(weight_kg=98)
+        self.seed_ledger(piece_quantity=10, weight_kg=98, original_measurement=98)
+        record = self.env['gt.cw.reconciliation'].with_user(self.supervisor).create({
+            'company_id': self.company.id, 'config_id': self.config.id, 'location_id': self.location.id})
+        record.action_check()
+        line = record.line_ids
+        self.assertEqual(line.physical_status, 'pending')
+        line.write({'counted_piece_quantity': 9, 'measured_actual_weight': 89})
+        line.action_record_physical()
+        self.assertEqual(line.physical_status, 'piece_difference')
+        self.assertEqual(line.physical_piece_difference, -1)
+        self.assertEqual(line.physical_weight_difference, -9)
+        self.assertEqual(line.standard_piece_quantity, 10)
+        self.assertEqual(line.balance_weight_kg, 98)
+        with self.assertRaises(AccessError):
+            line.write({'counted_piece_quantity': 10})
+
+    def test_rejection_closes_review_queue(self):
+        opening = self.opening()
+        opening.action_submit()
+        manager = opening.with_user(self.manager)
+        manager.write({'rejection_reason': 'Independent recount required before activation'})
+        manager.action_reject()
+        self.assertEqual(opening.state, 'rejected')
+        self.assertFalse(opening.activity_ids)
+
+    def test_duplicate_standard_quants_are_aggregated(self):
+        self.stock(4)
+        self.stock(6)
+        opening = self.opening()
+        self.assertEqual(len(opening.line_ids), 1)
+        self.assertEqual(opening.line_ids.system_piece_quantity, 10)

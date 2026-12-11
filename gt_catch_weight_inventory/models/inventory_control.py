@@ -537,6 +537,13 @@ class Reconciliation(models.Model):
     config_id = fields.Many2one('gt.cw.config', required=True, check_company=True,
                                domain="[('company_id', '=', company_id)]")
     product_id = fields.Many2one(related='config_id.product_id')
+    warehouse_id = fields.Many2one('stock.warehouse', check_company=True,
+                                  domain="[('company_id', '=', company_id)]")
+    location_id = fields.Many2one('stock.location', check_company=True,
+        domain="[('company_id', '=', company_id), ('usage', '=', 'internal')]")
+    lot_id = fields.Many2one('stock.lot', check_company=True, domain="[('product_id', '=', product_id)]")
+    package_id = fields.Many2one('stock.package', check_company=True)
+    assigned_user_id = fields.Many2one('res.users', string='Investigation Reviewer')
     line_ids = fields.One2many('gt.cw.reconciliation.line', 'reconciliation_id', readonly=True)
     checked_at = fields.Datetime(readonly=True)
     checked_by_id = fields.Many2one('res.users', readonly=True)
@@ -580,6 +587,12 @@ class Reconciliation(models.Model):
             by_key[key] = by_key.get(key, 0) + b.weight_kg
         history = service._history(self.config_id)
         for key in sorted(set(stock) | set(by_key) | set(history)):
+            location = self.env['stock.location'].browse(key[0])
+            if ((self.location_id and key[0] != self.location_id.id)
+                    or (self.warehouse_id and location.warehouse_id != self.warehouse_id)
+                    or (self.lot_id and key[1] != self.lot_id.id)
+                    or (self.package_id and key[2] != self.package_id.id)):
+                continue
             pieces, weight = stock.get(key, 0), by_key.get(key, 0)
             hp, hw = history.get(key, (0, canonical(0)))
             status = ('unsupported' if key in unsupported or key in duplicates else
@@ -593,6 +606,17 @@ class Reconciliation(models.Model):
                 'lot_id': key[1], 'package_id': key[2], 'standard_piece_quantity': pieces,
                 'balance_weight_kg': weight, 'ledger_piece_quantity': hp, 'ledger_weight_kg': float(hw),
                 'system_status': status})
+        if any(l.system_status != 'balanced' for l in self.line_ids):
+            reviewer = self.assigned_user_id
+            if not reviewer:
+                reviewer = self.env['res.users'].search([('active', '=', True),
+                    ('company_ids', 'in', self.company_id.ids)]).filtered(
+                    lambda u: u.has_group('gt_catch_weight_inventory.group_cw_manager'))[:1]
+            if (not reviewer or not reviewer.active or self.company_id not in reviewer.company_ids
+                    or not reviewer.has_group('gt_catch_weight_inventory.group_cw_manager')):
+                raise ValidationError(_('Select an active company Catch-Weight Manager for discrepancy investigation.'))
+            self.activity_schedule('mail.mail_activity_data_todo', user_id=reviewer.id,
+                                   summary=_('Investigate stock integrity discrepancy'))
         super(Reconciliation, self).write({'checked_at': fields.Datetime.now(), 'checked_by_id': self.env.uid,
             'stock_revision': self.env['gt.cw.stock.revision']._version(self.company_id, self.product_id),
             'snapshot_identifier': digest([str(stock), str(by_key), str(history)])})
@@ -601,7 +625,8 @@ class Reconciliation(models.Model):
     @api.model_create_multi
     @atomic
     def create(self, vals_list):
-        if any(set(v) - {'name', 'company_id', 'config_id', 'notes'} for v in vals_list):
+        if any(set(v) - {'name', 'company_id', 'config_id', 'notes', 'warehouse_id', 'location_id',
+                         'lot_id', 'package_id', 'assigned_user_id'} for v in vals_list):
             raise AccessError(_('Reconciliation evidence is server controlled.'))
         records = super(Reconciliation, no_client_defaults(self)).create(vals_list)
         if (not self.env.user.has_group('gt_catch_weight_inventory.group_cw_supervisor')

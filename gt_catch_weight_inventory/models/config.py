@@ -64,7 +64,8 @@ class CatchWeightConfig(models.Model):
                 vals.update(active=False, state='archived')
         self.env['gt.cw.stock.revision']._acquire([
             (v.get('company_id', self.env.company.id), v.get('product_id')) for v in vals_list])
-        records = super().create(vals_list)
+        clean = self.with_context({k: v for k, v in self.env.context.items() if not k.startswith('default_')})
+        records = super(CatchWeightConfig, clean).create(vals_list)
         records._validate_configuration()
         return records
 
