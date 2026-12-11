@@ -158,7 +158,7 @@ for case in ('activation_receipt', 'activation_delivery', 'activation_context_qu
                 try:
                     model, identifier = task[:2]
                     posting_user = task[2] if len(task) > 2 else manager_id
-                    execution_user = local.uid if model == 'stock.move' else posting_user
+                    execution_user = local.uid if model in ('stock.move', 'context_quant') else posting_user
                     if model == 'stock.move':
                         local[model].browse(identifier)._action_done()
                     elif model == 'context_quant':

@@ -1,6 +1,6 @@
 {
     'name': 'Catch-Weight Inventory',
-    'version': '20.0.4.1.0',
+    'version': '20.0.4.1.1',
     'author': 'Golok Technology',
     'maintainer': 'Golok Technology',
     'support': 'patelyash.gokul@gmail.com',
