@@ -16,6 +16,7 @@ export class CatchWeightDashboard extends Component {
         this.registerKind = this.props.action?.params?.identity_kind || "all";
         this.state.filters.identity_kind = this.registerKind;
         this.generation = 0;
+        this.pageGeneration = 0;
         this.alive = true;
         onWillDestroy(() => { this.alive = false; this.generation++; });
         onWillStart(() => this.load());
@@ -70,14 +71,19 @@ export class CatchWeightDashboard extends Component {
     openLedger(id) { return this.action.doAction({ type: "ir.actions.act_window", res_model: "gt.cw.ledger", res_id: id, views: [[false, "form"]] }); }
     async page(delta) {
         const generation = this.generation;
+        const pageGeneration = ++this.pageGeneration;
         const offset = Math.max(0, this.state.offset + delta);
         try {
             const page = await this.orm.call("gt.cw.dashboard", "get_stock_register", [this.state.data.filters, offset, 100]);
-            if (this.alive && generation === this.generation) {
+            if (this.alive && generation === this.generation && pageGeneration === this.pageGeneration) {
                 this.state.page = page;
                 this.state.offset = offset;
             }
-        } catch (error) { this.notification.add(error.data?.message || error.message, { type: "danger" }); }
+        } catch (error) {
+            if (this.alive && generation === this.generation && pageGeneration === this.pageGeneration) {
+                this.notification.add(error.data?.message || error.message, { type: "danger" });
+            }
+        }
     }
     async exportCsv() {
         try {
