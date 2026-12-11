@@ -184,9 +184,9 @@ class TestReporting(CatchWeightCase, HttpCase):
         with self.assertRaises(AccessError):
             self.env['gt.cw.balance'].with_user(self.auditor).search([]).write({'weight_kg': 1})
         # An independent related-product rule must stop aggregate disclosure.
-        rule = self.env['ir.rule'].create({'name': 'P5 deny product', 'model_id': self.env['ir.model']._get_id('product.product'),
-            'domain_force': "[('id', '!=', %s)]" % self.product.id,
-            'group_ids': [Command.link(self.env.ref('gt_catch_weight_inventory.group_cw_auditor').id)]})
+        rule = self.env['ir.access'].create({'name': 'P5 deny product',
+            'model_id': self.env['ir.model']._get_id('product.product'), 'operation': 'r',
+            'domain': "[('id', '!=', %s)]" % self.product.id})
         with self.assertRaises(AccessError):
             report.get_dashboard()
         rule.unlink()
