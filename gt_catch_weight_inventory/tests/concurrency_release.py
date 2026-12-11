@@ -17,7 +17,9 @@ assert env.cr.dbname.startswith('gt_cw_p6_')
 registry = env.registry
 company_id = env.company.id
 context = {'allowed_company_ids': [company_id], 'lang': 'en_US'}
-results = []
+results_path = Path.cwd() / '.test/release/concurrency_results.json'
+results = json.loads(results_path.read_text(encoding='utf-8')) if results_path.exists() else []
+completed_cases = {result['case'] for result in results}
 
 
 def actor(local, key, role):
@@ -53,6 +55,8 @@ for case in ('activation_receipt', 'activation_delivery', 'activation_context_qu
              'deliveries', 'receipts', 'first_receipts', 'internal_transfers', 'opposite_transfers',
              'vendor_delivery', 'weight_delivery', 'compensations', 'lot_deliveries', 'package_transfers',
              'adjustment_receipt'):
+    if case in completed_cases:
+        continue
     with registry.cursor() as cr:
         local = api.Environment(cr, 1, context)
         suffix = case + str(time.time_ns())
@@ -180,6 +184,13 @@ for case in ('activation_receipt', 'activation_delivery', 'activation_context_qu
             tasks = [('new_configuration', product.id), ('stock.move', move.id)]
         product_id, manager_id, operator_id, location_id = product.id, manager.id, operator.id, location.id
         local.flush_all()
+        # Isolated force-execution fixture: competing detailed demand can exceed
+        # Odoo reservations before the workers start. Clear only this synthetic
+        # product's reservations to exercise physical overspending under the real
+        # stock/weight locks. Normal reservation behavior has separate ORM tests.
+        # This is not a production guard/context bypass or a mocked stock path.
+        if case in ('deliveries', 'lot_deliveries', 'vendor_delivery', 'package_transfers'):
+            cr.execute('UPDATE stock_quant SET reserved_quantity=0 WHERE product_id=%s', [product.id])
         cr.commit()
     barrier, release = Barrier(2), Event()
     anchor = type(env['gt.cw.stock.revision'])

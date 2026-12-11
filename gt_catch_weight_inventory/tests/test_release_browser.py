@@ -214,6 +214,11 @@ class TestReleaseBrowser(CatchWeightCase, HttpCase):
             validate(tracking + '_receipt_validated', qty, kg, lot=lot, result_package=package)
             validate(tracking + '_transfer_validated', qty, kg, lot=lot, source=self.location, dest=self.target,
                      package=package, result_package=package)
+            self._capture('09_lot_register' if tracking == 'lot' else '10_serial_register',
+                'gt_catch_weight_inventory.action_cw_register_lot', 'Current stock', field='css:.table-responsive')
+            if package:
+                self._capture('11_package_stock', 'gt_catch_weight_inventory.action_cw_register_package',
+                    'Current stock', field='css:.table-responsive')
             if tracking == 'serial':
                 validate('serial_delivery_validated', qty, kg, lot=lot, source=self.target, dest=self.customer)
         self.product = self.env['product.product'].create({'name': 'Release Browser tolerance product',
