@@ -366,14 +366,19 @@ class TestReporting(CatchWeightCase, HttpCase):
             'picking_type_id': self.warehouse.out_type_id.id, 'location_id': self.location.id,
             'location_dest_id': self.customer.id})
         outgoing = self.env['stock.move']
+        measurements = []
         for product, lot, package, qty, kg in identities:
             unused, move, line = self.operation(qty, None, product=product, lot=lot, package=package,
                 source=self.location, dest=self.customer, picking=picking)
-            line.with_user(self.operator).write({'cw_actual_weight': kg})
+            measurements.append((line, kg))
             outgoing |= move
         unused, move, line = self.operation(4, None, product=self.normal_product,
                                              source=self.location, dest=self.customer, picking=picking)
         outgoing |= move
+        # Adding detailed operations may invalidate earlier snapshots. Measure
+        # only after the complete document's identities and quantities exist.
+        for measured_line, kg in measurements:
+            measured_line.with_user(self.operator).write({'cw_actual_weight': kg})
         outgoing._action_done()
         self.assertEqual(picking.state, 'done')
         details = picking.with_user(self.operator)._cw_delivery_details()
