@@ -13,7 +13,7 @@ from odoo import api, Command
 from odoo.exceptions import ValidationError, UserError, AccessError
 from psycopg2.errors import SerializationFailure, DeadlockDetected
 
-assert env.cr.dbname.startswith('gt_cw_p4_')
+assert env.cr.dbname.startswith(('gt_cw_p4_', 'gt_cw_p6_'))
 registry, company_id = env.registry, env.company.id
 context = {'allowed_company_ids': [company_id], 'lang': 'en_US'}
 results = []
@@ -183,5 +183,6 @@ for case in ('unit_before_first_config', 'product_before_config', 'opening_locat
             'configuration_state': cfg.state, 'pieces': pieces, 'weight_kg': weight,
             'elapsed_seconds': round(time.perf_counter() - started, 3), 'public_production_path_verified': True}
         results.append(result)
-        (Path.cwd() / '.test/phase_04_metadata_concurrency_results.json').write_text(json.dumps(results, indent=2))
+        destination = '.test/release/metadata_concurrency_results.json' if env.cr.dbname.startswith('gt_cw_p6_') else '.test/phase_04_metadata_concurrency_results.json'
+        (Path.cwd() / destination).write_text(json.dumps(results, indent=2))
         print('P4 METADATA CONCURRENCY', json.dumps(result), flush=True)

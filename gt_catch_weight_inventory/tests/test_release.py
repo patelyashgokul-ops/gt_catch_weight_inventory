@@ -4,6 +4,7 @@ import io
 import logging
 import secrets
 from unittest.mock import patch
+from lxml import etree
 
 from odoo.tests import tagged
 from odoo.tests.common import HttpCase
@@ -204,6 +205,24 @@ class TestRelease(CatchWeightCase):
             self.assert_stock(self.location, qty, kg)
             if kind == 'weight':
                 original = request
+
+    def test_release_all_role_view_architectures_and_field_metadata(self):
+        references = self.env['ir.model.data'].search([
+            ('module', '=', 'gt_catch_weight_inventory'), ('model', '=', 'ir.ui.view')])
+        views = self.env['ir.ui.view'].browse(references.mapped('res_id')).exists()
+        count = 0
+        for user in (self.operator, self.supervisor, self.manager, self.auditor):
+            for view in views.filtered(lambda v: v.type in ('list', 'form', 'search', 'pivot', 'graph')):
+                contract = self.env[view.model].with_user(user).get_view(view.id, view.type)
+                etree.fromstring(contract['arch'])
+                count += 1
+        self.assertGreater(count, 40)
+        for model, fields in [('gt.cw.config', ['company_id', 'product_id', 'display_weight_uom_id']),
+                              ('gt.cw.opening', ['company_id', 'config_id', 'assigned_user_id']),
+                              ('gt.cw.control.line', ['company_id', 'product_id', 'location_id', 'weight_uom_id'])]:
+            metadata = self.env[model].with_user(self.operator).fields_get(fields)
+            self.assertTrue(all(metadata[name]['required'] for name in fields))
+        _logger.info('RELEASE UI CONTRACT actual: %s role/view architectures parsed; required relation metadata verified; visual rendering is a separate check.', count)
 
 
 @tagged('post_install', '-at_install', 'gt_cw_release')
