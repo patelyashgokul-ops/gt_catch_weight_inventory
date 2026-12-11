@@ -25,8 +25,9 @@ class TestInventoryExecution(CatchWeightCase):
         super().setUp()
         self.supplier = self.env.ref('stock.stock_location_suppliers')
         self.customer = self.env.ref('stock.stock_location_customers')
-        self.target = self.env['stock.location'].create({'name': 'Phase4 B', 'usage': 'internal',
-            'company_id': self.company.id, 'location_id': self.warehouse.view_location_id.id})
+        self.target_warehouse = self.env['stock.warehouse'].create({'name': 'Phase 4 Warehouse B',
+            'code': 'P4B', 'company_id': self.company.id})
+        self.target = self.target_warehouse.lot_stock_id
         self.config = self.configs.create(self.config_values())
         self.config.action_request_pending()
 
@@ -96,6 +97,8 @@ class TestInventoryExecution(CatchWeightCase):
         self.assert_stock(self.location, 10, 99)
 
     def test_private_lifecycle_exact_totals(self):
+        self.assertNotEqual(self.warehouse, self.target_warehouse)
+        self.assertEqual(self.target.warehouse_id, self.target_warehouse)
         self.activate()
         self.complete(20, 198.5)
         self.complete(30, 294.7, source=self.location, dest=self.customer)
@@ -116,6 +119,11 @@ class TestInventoryExecution(CatchWeightCase):
         self.assertEqual(a.line_ids.ledger_id.signed_weight_delta_kg, -3.3)
         self.assertEqual(a2.line_ids.ledger_id.signed_piece_delta, -2)
         self.assertTrue(a2.line_ids.stock_move_id.is_inventory)
+        events = self.env['gt.cw.ledger'].search([('product_id', '=', self.product.id), ('company_id', '=', self.company.id)])
+        self.assertEqual(len(events), 7)
+        self.assertEqual(len(set(events.mapped('event_key'))), 7)
+        self.assertEqual(self.env['stock.move'].search_count([('product_id', '=', self.product.id),
+            ('company_id', '=', self.company.id), ('state', '=', 'done')]), 5)
         _logger.info('P4 PRODUCTION INTEGRATION ACTUAL: A 68 PCS / 670.10 KG; B 25 PCS / 246.30 KG; company 93 PCS / 916.40 KG. Public production activation verified.')
 
     def test_private_adjustments_signed_deltas_and_zero(self):
