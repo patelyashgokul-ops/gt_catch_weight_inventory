@@ -137,6 +137,74 @@ class TestRelease(CatchWeightCase):
         self.assertTrue(any(m['type'] == 'error' for m in result['messages']))
         self.assert_stock(self.location, 10, 100)
 
+    def test_release_each_movement_late_failure_and_safe_retry(self):
+        self.activate(100, 1000)
+        completed = {}
+        engine = type(self.env['gt.cw.engine'])
+
+        def snapshot():
+            self.env.flush_all()
+            domain = [('product_id', '=', self.product.id)]
+            return (
+                [(q.id, q.quantity, q.reserved_quantity) for q in self.env['stock.quant'].search(domain, order='id')],
+                [(b.id, b.weight_kg, b.last_ledger_id.id) for b in self.env['gt.cw.balance'].search(domain, order='id')],
+                self.env['gt.cw.ledger'].search(domain, order='id').ids)
+
+        for kind in ('receipt', 'delivery', 'internal', 'customer_return', 'vendor_return', 'scrap'):
+            source, dest, original, scrap = self.supplier, self.location, None, False
+            qty = 10
+            if kind == 'delivery':
+                source, dest = self.location, self.customer
+            elif kind == 'internal':
+                source, dest = self.location, self.target
+            elif kind == 'customer_return':
+                source, dest, original, qty = self.customer, self.location, completed['delivery'], 5
+            elif kind == 'vendor_return':
+                source, dest, original, qty = self.location, self.supplier, completed['receipt'], 5
+            elif kind == 'scrap':
+                source, dest, qty, scrap = self.location, self.company.scrap_location_id, 2, True
+            picking, move, line = self.operation(qty, qty * 10, source=source, dest=dest, original=original, scrap=scrap)
+            before = snapshot()
+            with patch.object(engine, '_verify_quantities', side_effect=RuntimeError('test-only late ' + kind)):
+                with self.assertRaises(RuntimeError):
+                    move._action_done()
+            self.assertEqual(snapshot(), before, kind)
+            self.assertFalse(line.cw_ledger_id)
+            self.assertNotEqual(move.state, 'done')
+            move._action_done()
+            self.assertEqual(line.cw_ledger_id.transaction_type, kind)
+            completed[kind] = move
+
+    def test_release_weight_compensation_and_dual_late_state_rollback(self):
+        self.activate(10, 100)
+        original = None
+        for kind, qty, kg in [('weight', 10, 99), ('compensating', 10, 100), ('dual', 9, 90)]:
+            request = self.adjustment(qty, kg, kind, original if kind == 'compensating' else None)
+            before = self.stock(self.location)
+            domain = [('product_id', '=', self.product.id)]
+            history_ids = self.env['gt.cw.ledger'].search(domain).ids
+            moves = self.env['stock.move'].search(domain).ids
+            model = type(request)
+            set_values = model._set
+
+            def fail_after_post(record, values):
+                result = set_values(record, values)
+                if values.get('state') == 'posted':
+                    raise RuntimeError('test-only failure after final request state')
+                return result
+
+            with patch.object(model, '_set', fail_after_post):
+                with self.assertRaises(RuntimeError):
+                    request.with_user(self.manager).action_post()
+            self.assertEqual(self.stock(self.location), before)
+            self.assertEqual(request.state, 'approved')
+            self.assertEqual(self.env['gt.cw.ledger'].search(domain).ids, history_ids)
+            self.assertEqual(self.env['stock.move'].search(domain).ids, moves)
+            request.with_user(self.manager).action_post()
+            self.assert_stock(self.location, qty, kg)
+            if kind == 'weight':
+                original = request
+
 
 @tagged('post_install', '-at_install', 'gt_cw_release')
 class TestReleaseHttp(CatchWeightCase, HttpCase):
