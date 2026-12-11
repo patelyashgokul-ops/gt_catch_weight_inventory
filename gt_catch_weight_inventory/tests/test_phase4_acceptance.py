@@ -1,5 +1,5 @@
 """Remaining Phase 4 adversarial and public-workflow acceptance checks."""
-import base64
+import hashlib
 
 from psycopg2 import IntegrityError
 from odoo.exceptions import AccessError, ValidationError
@@ -248,15 +248,17 @@ class TestPhase4Acceptance(TestInventoryExecution):
     def test_p4_evidence_private_immutable_and_hashed(self):
         request = self._opening()
         evidence = self.env['ir.attachment'].with_user(self.operator).create({'name': 'Physical count.txt',
-            'res_model': request._name, 'res_id': request.id, 'datas': base64.b64encode(b'Independent scale record')})
+            'res_model': request._name, 'res_id': request.id, 'raw': b'Independent scale record'})
         self.assertEqual(evidence.company_id, self.company)
+        self.assertEqual(evidence.file_size, len(b'Independent scale record'))
+        self.assertEqual(evidence.checksum, hashlib.sha1(b'Independent scale record').hexdigest())
         with self.assertRaises(AccessError):
             evidence.write({'public': True})
         with self.assertRaises(AccessError):
             evidence.generate_access_token()
         request.action_submit()
         self.assertIn(evidence.id, [a[0] for a in request._evidence_signature()])
-        for values in ({'datas': base64.b64encode(b'forged')}, {'name': 'Replacement.txt'},
+        for values in ({'raw': b'forged'}, {'name': 'Replacement.txt'},
                        {'res_id': 0}, {'public': True}, {'access_token': 'forged'}):
             with self.assertRaises(AccessError):
                 evidence.write(values)
@@ -277,10 +279,10 @@ class TestPhase4Acceptance(TestInventoryExecution):
         opening.action_prepare()
         attachment = self.env['ir.attachment'].with_user(foreign_operator).with_context(**context).create({
             'name': 'Foreign Evidence', 'res_model': opening._name, 'res_id': opening.id,
-            'datas': base64.b64encode(b'Company isolated measurement')})
+            'raw': b'Company isolated measurement'})
         for user in (self.operator, self.manager, self.auditor):
             with self.assertRaises(AccessError):
-                attachment.with_user(user).with_context(allowed_company_ids=self.company.ids).read(['datas'])
+                attachment.with_user(user).with_context(allowed_company_ids=self.company.ids).read(['raw'])
             with self.assertRaises(AccessError):
                 attachment.with_user(user).with_context(allowed_company_ids=self.company.ids).sudo()._can_return_content(access_token='forged')
         opening.action_submit()

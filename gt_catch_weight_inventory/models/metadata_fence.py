@@ -18,8 +18,15 @@ class MetadataFence(models.AbstractModel):
             return []
         quants = self.env['stock.quant'].sudo().search([(field, 'in', records.ids)])
         balances = self.env['gt.cw.balance'].sudo().search([(field, 'in', records.ids)])
+        line_domain = [(field, 'in', records.ids)]
+        if field == 'location_id':
+            line_domain = ['|', ('location_id', 'in', records.ids), ('location_dest_id', 'in', records.ids)]
+        elif field == 'package_id':
+            line_domain = ['|', ('package_id', 'in', records.ids), ('result_package_id', 'in', records.ids)]
+        lines = self.env['stock.move.line'].sudo().search([('state', 'not in', ['done', 'cancel'])] + line_domain)
         identities = sorted({(r.company_id.id, r.product_id.id) for r in quants
-                             if r.company_id} | {(r.company_id.id, r.product_id.id) for r in balances})
+                             if r.company_id} | {(r.company_id.id, r.product_id.id) for r in balances}
+                            | {(r.company_id.id, r.product_id.id) for r in lines})
         self.env['gt.cw.stock.revision']._acquire(identities)
         return identities
 
