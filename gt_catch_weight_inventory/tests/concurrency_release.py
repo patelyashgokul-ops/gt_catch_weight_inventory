@@ -267,7 +267,14 @@ for case in ('activation_receipt', 'activation_delivery', 'activation_context_qu
             history = local['gt.cw.inventory']._history(cfg)
             assert pieces == sum(p for p, w in history.values()), (case, pieces, history)
             assert abs(weight - float(sum(w for p, w in history.values()))) < 1e-9
-            stock = local['gt.cw.inventory']._discover(cfg)
+            # Forced overspending fixtures deliberately bypass reservation
+            # counters. Reconcile physical identities directly, preserving any
+            # reservation artifact separately in the post-race audit.
+            stock = {}
+            for quant in local['stock.quant'].search([('product_id', '=', product_id),
+                    ('company_id', '=', cfg.company_id.id), ('location_id.usage', '=', 'internal')]):
+                identity = (quant.location_id.id, quant.lot_id.id or False, quant.package_id.id or False)
+                stock[identity] = stock.get(identity, 0) + quant.quantity
             by_key = {(b.location_id.id, b.lot_id.id or False, b.package_id.id or False): b for b in balances}
             assert len(by_key) == len(balances), 'Duplicate canonical balance identity'
             for identity in set(stock) | set(by_key) | set(history):
