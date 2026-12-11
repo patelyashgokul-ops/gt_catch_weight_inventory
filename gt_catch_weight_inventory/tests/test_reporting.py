@@ -9,6 +9,9 @@ from lxml import etree
 from odoo import Command
 from odoo.exceptions import AccessError, ValidationError
 from odoo.tests import tagged
+from odoo.tests.common import HttpCase
+from odoo.tools.pdf import PdfReader
+from odoo.addons.http_routing.tests.common import MockRequest
 
 from .common import CatchWeightCase
 from .test_inventory_execution import TestInventoryExecution
@@ -18,7 +21,7 @@ _logger = logging.getLogger(__name__)
 
 
 @tagged('post_install', '-at_install', 'gt_cw_phase5')
-class TestReporting(CatchWeightCase):
+class TestReporting(CatchWeightCase, HttpCase):
     # Reuse fixture helpers, without inheriting and re-running all Phase 4 tests.
     def setUp(self):
         super().setUp()
@@ -206,9 +209,21 @@ class TestReporting(CatchWeightCase):
         self.complete(10, 99)
         delivery, move, line = self.complete(3, 29.7, source=self.location, dest=self.customer)
         start = perf_counter()
-        pdf, kind = self.env['ir.actions.report'].with_user(self.operator).with_context(force_report_rendering=True)._render_qweb_pdf(
-            'stock.action_report_delivery', delivery.ids)
+        self.operator.write({'password': 'p5-isolated-test-password'})
+        reports = self.env['ir.actions.report'].with_user(self.operator)
+        # Use the isolated Odoo HTTP test server for real CSS/font/image requests,
+        # with the same authenticated actor as the report. Never use port 8069.
+        self.env['ir.config_parameter'].set_str('report.url', self.base_url())
+        with MockRequest(reports.env) as request:
+            request.session = self.authenticate(self.operator.login, 'p5-isolated-test-password')
+            pdf, kind = reports.with_context(force_report_rendering=True)._render_qweb_pdf(
+                'stock.action_report_delivery', delivery.ids)
         self.assertTrue(pdf.startswith(b'%PDF'), 'Must generate actual PDF, not test-mode HTML fallback')
+        reader = PdfReader(io.BytesIO(pdf))
+        self.assertIn('29.70', '\n'.join(page.extract_text() for page in reader.pages))
+        fonts = {str(font.get_object().get('/BaseFont')) for page in reader.pages
+                 for font in (page['/Resources'].get_object().get('/Font') or {}).values()}
+        self.assertTrue(any('Times' not in font for font in fonts), 'Report CSS/font assets must load from the isolated test server')
         destination = Path(__file__).resolve().parents[1] / '.test/phase_05_reports'
         destination.mkdir(exist_ok=True)
         (destination / 'delivery.pdf').write_bytes(pdf)
