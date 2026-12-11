@@ -4,7 +4,7 @@ This integration is not enabled until Phase 4 acceptance verification is complet
 """
 from contextvars import ContextVar
 
-from odoo import _, fields, models
+from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
 from .inventory_control import atomic
@@ -32,7 +32,7 @@ class ActivationAudit(models.Model):
     _one_activation = models.Constraint('UNIQUE(config_id)', 'Configuration has already been activated.')
     _one_opening = models.Constraint('UNIQUE(opening_id)', 'Opening has already been posted.')
 
-    @models.api.model_create_multi
+    @api.model_create_multi
     def create(self, vals_list):
         raise AccessError(_('Activation events can only be created by verified opening posting.'))
 

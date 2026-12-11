@@ -162,7 +162,8 @@ class StockEngine(models.AbstractModel):
             raise ValidationError(_('Canonical weight does not match the original measurement.'))
         if config.tolerance_enabled and not self.env['gt.cw.weight']._within_tolerance(
                 kg, pieces, config.minimum_weight_per_piece, config.maximum_weight_per_piece):
-            raise ValidationError(_('Measured weight is outside tolerance; exception approvals require a future workflow.'))
+            kind_exception = 'below_minimum' if canonical(kg) < canonical(pieces * config.minimum_weight_per_piece) else 'above_maximum'
+            self.env['gt.cw.exception']._require(line, config, kind_exception)
         nominal = canonical(config.nominal_weight_per_piece)
         expected = canonical(nominal * pieces)
         return dict(company_id=line.company_id.id, product_id=line.product_id.id,
@@ -211,10 +212,10 @@ class StockEngine(models.AbstractModel):
         kg = canonical(old_kg + canonical(values['weight_kg']))
         if pieces > Decimal(str(eligible.piece_quantity)):
             raise ValidationError(_('Return quantity exceeds the original eligible pieces.'))
-        if kg > canonical(eligible.weight_kg):
-            raise ValidationError(_('Return weight exceeds the original eligible actual weight.'))
-        if (pieces == Decimal(str(eligible.piece_quantity))) != (kg == canonical(eligible.weight_kg)):
-            raise ValidationError(_('Return weight discrepancy: exhausting eligible pieces must exhaust eligible weight exactly.'))
+        if (kg > canonical(eligible.weight_kg) or
+                (pieces == Decimal(str(eligible.piece_quantity))) != (kg == canonical(eligible.weight_kg))):
+            config = self._configs(line.product_id, line.company_id)
+            self.env['gt.cw.exception']._require(line, config, values['transaction_type'])
         returned[eligible.id] = (pieces, kg)
         values.update(original_ledger_id=eligible.id, cumulative_returned_pieces=float(pieces),
                       cumulative_returned_weight_kg=float(kg))
@@ -305,7 +306,13 @@ class StockEngine(models.AbstractModel):
             values.update(balance_id=values[side + '_balance_id'],
                           balance_before_kg=values[side + '_weight_before_kg'],
                           balance_after_kg=values[side + '_weight_after_kg'])
+            approvals = self.env['gt.cw.exception'].search([('move_line_id', '=', line.id), ('state', '=', 'approved')])
+            valid = approvals.filtered(lambda e: e.snapshot_identifier == e._current_snapshot())
+            if len(valid) > 1:
+                raise ValidationError(_('Multiple approved exceptions for the same movement must be resolved.'))
+            values['exception_id'] = valid.id
             ledger = self._create_ledger(values)
+            self.env['gt.cw.exception']._consume_for(line, ledger)
             for balance, after in updates:
                 super(ProtectedWeightRecord, balance).write({'weight_kg': float(after),
                     'last_movement_date': ledger.transaction_date, 'last_ledger_id': ledger.id,

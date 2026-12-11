@@ -187,7 +187,8 @@ class ControlRequest(models.AbstractModel):
     @api.model_create_multi
     @atomic
     def create(self, vals_list):
-        allowed = {'company_id', 'config_id', 'assigned_user_id', 'reason', 'notes', 'measurement_date', 'adjustment_type', 'reversal_of_id'}
+        allowed = {'company_id', 'config_id', 'assigned_user_id', 'reason', 'notes', 'measurement_date',
+                   'adjustment_type', 'reversal_of_id', 'move_line_id'}
         for original in vals_list:
             if set(original) - allowed:
                 raise AccessError(_('Request audit, snapshot and state fields are server controlled.'))
