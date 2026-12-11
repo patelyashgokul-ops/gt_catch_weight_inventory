@@ -287,6 +287,64 @@ class TestReporting(CatchWeightCase, HttpCase):
         self.assertIn(b'Normal Product', html)
         self.assertNotIn(b'Catch-weight delivery details', html)
 
+    def test_p5_mixed_lot_serial_package_delivery_pdf(self):
+        identities = []
+        for product, amounts in [(self.lot_product, [(2, 20), (3, 30)]),
+                                  (self.serial_product, [(1, 9.9), (1, 10.1)])]:
+            self.product = product
+            self.config = self.configs.create(self.config_values(product_id=product.id))
+            self.config.action_request_pending()
+            self.activate(0, 0)
+            for index, (qty, kg) in enumerate(amounts):
+                lot = self.env['stock.lot'].create({'name': 'PDF-%s-%s' % (product.id, index),
+                    'product_id': product.id, 'company_id': self.company.id})
+                package = self.env['stock.package'].create({'name': 'PDF package %s %s' % (product.id, index)})
+                self.complete(qty, kg, product=product, lot=lot, result_package=package)
+                identities.append((product, lot, package, qty, kg))
+        unused, normal_receipt, unused_line = self.operation(4, None, product=self.normal_product)
+        normal_receipt._action_done()
+        picking = self.env['stock.picking'].create({'company_id': self.company.id,
+            'picking_type_id': self.warehouse.out_type_id.id, 'location_id': self.location.id,
+            'location_dest_id': self.customer.id})
+        for product, lot, package, qty, kg in identities:
+            unused, move, line = self.operation(qty, None, product=product, lot=lot, package=package,
+                source=self.location, dest=self.customer, demand=qty + (1 if product == self.lot_product else 0))
+            move.write({'picking_id': picking.id})
+            line.write({'picking_id': picking.id})
+            line.with_user(self.operator).write({'cw_actual_weight': kg})
+            move._action_done()
+        unused, move, line = self.operation(4, None, product=self.normal_product,
+                                             source=self.location, dest=self.customer)
+        move.write({'picking_id': picking.id})
+        line.write({'picking_id': picking.id})
+        move._action_done()
+        self.assertEqual(picking.state, 'done')
+        details = picking.with_user(self.operator)._cw_delivery_details()
+        self.assertEqual(len(details), 4)
+        self.assertEqual(sum(row['pieces'] for row in details), 7)
+        self.assert_weight(sum(row['weight_kg'] for row in details), 70)
+        self.assertEqual({row['lot'] for row in details}, {lot.name for p, lot, package, qty, kg in identities})
+        self.assertTrue(all(row['package'] for row in details))
+        self.operator.write({'password': 'p5-isolated-test-password'})
+        reports = self.env['ir.actions.report'].with_user(self.operator)
+        self.env['ir.config_parameter'].set_str('report.url', self.base_url())
+        with MockRequest(reports.env) as request:
+            request.session = self.authenticate(self.operator.login, 'p5-isolated-test-password')
+            pdf, kind = reports.with_context(force_report_rendering=True)._render_qweb_pdf(
+                'stock.action_report_delivery', picking.ids)
+        self.assertTrue(pdf.startswith(b'%PDF'))
+        text = '\n'.join(page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages)
+        self.assertIn('Normal', text)
+        self.assertIn('70.00', text)
+        self.assertNotIn('Opening independently measured inventory', text)
+        for product, lot, package, qty, kg in identities:
+            self.assertIn(lot.name, text)
+            self.assertIn(package.name, text)
+        destination = Path(__file__).resolve().parents[1] / '.test/phase_05_reports'
+        destination.mkdir(exist_ok=True)
+        (destination / 'delivery_mixed.pdf').write_bytes(pdf)
+        _logger.info('P5 MIXED PDF actual: 4 measured identities; 7 tracked PCS / 70.00 KG; ordinary product preserved; unexecuted demand excluded; %s bytes', len(pdf))
+
     def test_p5_large_isolated_reporting_fixture(self):
         """Synthetic read benchmark, rolled back; public posting tested separately."""
         products = self.env['product.product'].create([{'name': 'P5 benchmark %03d' % i,
