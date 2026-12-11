@@ -44,9 +44,12 @@ class TestReleasePDF(CatchWeightCase, HttpCase):
         backorder.move_ids.picked = True
         backorder.move_line_ids.with_user(self.operator).write({'cw_actual_weight': 29.7})
         backorder.button_validate()
-        self.complete(5, None, product=self.normal_product)
-        ordinary, move, line = self.complete(5, None, product=self.normal_product,
-                                           source=self.location, dest=self.customer)
+        unused, move, line = self.operation(5, None, product=self.normal_product)
+        move._action_done()
+        ordinary, move, line = self.operation(5, None, product=self.normal_product,
+                                             source=self.location, dest=self.customer)
+        move._action_done()
+        self.assertFalse(line.cw_ledger_id)
         password = secrets.token_urlsafe(24)
         self.operator.write({'password': password})
         reports = self.env['ir.actions.report'].with_user(self.operator)
