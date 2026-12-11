@@ -342,7 +342,9 @@ class Dashboard(models.AbstractModel):
             specifications = {
                 'movements': ('gt.cw.ledger', ['transaction_uid', 'transaction_date', 'product_id', 'transaction_type',
                     'location_id', 'location_dest_id', 'lot_id', 'package_id', 'result_package_id', 'piece_quantity',
-                    'weight_kg', 'signed_weight_delta_kg', 'original_measurement', 'original_uom_id', 'picking_id']),
+                    'weight_kg', 'report_movement_kg', 'report_net_kg', 'signed_weight_delta_kg',
+                    'signed_piece_delta', 'original_measurement', 'original_uom_id', 'picking_id',
+                    'source_reference', 'exception_id', 'user_id']),
                 'variance': ('gt.cw.ledger', ['transaction_date', 'product_id', 'transaction_type', 'piece_quantity',
                     'nominal_weight_kg', 'expected_weight_kg', 'weight_kg', 'variance_weight_kg', 'measured_by_id']),
                 'corrections': ('gt.cw.control.line', ['adjustment_id', 'product_id', 'location_id', 'lot_id', 'package_id',
@@ -403,6 +405,11 @@ class DeliverySlip(models.Model):
         self.ensure_one()
         self.check_access('read')
         if self.state != 'done':
+            return []
+        # The inherited template also runs for ordinary stock users who have no
+        # catch-weight ACL. Their standard delivery slip must remain printable.
+        if not self.env.su and not any(self.env.user.has_group('gt_catch_weight_inventory.' + group) for group in
+                ('group_cw_operator', 'group_cw_supervisor', 'group_cw_manager', 'group_cw_auditor')):
             return []
         events = self.env['gt.cw.ledger'].search([('picking_id', '=', self.id), ('transaction_type', '=', 'delivery')])
         self.env['gt.cw.dashboard']._relation_access(events, ['product_id', 'lot_id', 'package_id', 'result_package_id'])

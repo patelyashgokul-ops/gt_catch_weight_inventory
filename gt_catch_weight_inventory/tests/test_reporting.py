@@ -275,6 +275,18 @@ class TestReporting(CatchWeightCase, HttpCase):
         (destination / 'delivery.pdf').write_bytes(pdf)
         _logger.info('P5 PDF actual: %s bytes, %.3f seconds', len(pdf), perf_counter()-start)
 
+    def test_p5_ordinary_stock_user_delivery_report_still_prints(self):
+        stock_user = self.make_user('p5_stock_only', 'stock.group_stock_user', [self.company])
+        picking, move, line = self.operation(1, None, product=self.normal_product,
+                                              source=self.supplier, dest=self.customer)
+        move._action_done()
+        self.assertEqual(picking.state, 'done')
+        self.assertFalse(picking.with_user(stock_user)._cw_delivery_details())
+        html, kind = self.env['ir.actions.report'].with_user(stock_user)._render_qweb_html(
+            'stock.action_report_delivery', picking.ids)
+        self.assertIn(b'Normal Product', html)
+        self.assertNotIn(b'Catch-weight delivery details', html)
+
     def test_p5_large_isolated_reporting_fixture(self):
         """Synthetic read benchmark, rolled back; public posting tested separately."""
         products = self.env['product.product'].create([{'name': 'P5 benchmark %03d' % i,
