@@ -80,6 +80,8 @@ class TestReleaseBrowser(CatchWeightCase, HttpCase):
                 }
                 if (document.querySelector('.o_error_dialog')) throw new Error('Release screen error dialog');
                 if (buttonName && document.querySelector('.modal')) throw new Error('Workflow confirmation is still pending');
+                const categories = [...document.querySelectorAll('.o_gt_cw_dashboard tbody td:first-child small')];
+                if (categories.some(el => el.textContent.trim() === 'false')) throw new Error('Empty category rendered as a boolean');
                 console.log('test successful');
             })();
         """ % (json.dumps(expected), json.dumps(button), json.dumps(field))

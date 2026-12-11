@@ -6,7 +6,6 @@ It does not attach to any existing browser or use the interactive desktop.
 from unittest.mock import patch
 
 import psutil
-import secrets
 
 from odoo.tests import tagged
 from odoo.tests.common import ChromeBrowser, HttpCase
@@ -33,8 +32,9 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
 
     def _headless(self, action, code, user=None, path=None):
         user = user or self.auditor
-        password = secrets.token_urlsafe(24)
-        user.write({'password': password})
+        # HttpCase authenticates through its isolated test credential patch.
+        # Rotating passwords here also changes session-token state while the
+        # shared test cursor serves concurrent asset/RPC requests.
         original = ChromeBrowser._wait_code_ok
         completed = False
         owned_processes = []
