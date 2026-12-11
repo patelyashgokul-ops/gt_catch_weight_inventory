@@ -41,25 +41,23 @@
         <field name="product_id"/>
         <field name="picking_id"/>
         <field name="transaction_type"/>
-        <field name="location_id"/>
+        <field name="report_movement_pieces" sum="Total"/><field name="report_movement_kg" sum="Total"/><field name="report_net_pieces" sum="Total"/><field name="report_net_kg" sum="Total"/><field name="report_expected_kg" sum="Total"/><field name="report_variance_kg" sum="Total"/><field name="report_absolute_variance_kg" sum="Total"/><field name="location_id"/>
         <field name="location_dest_id"/>
         <field name="lot_id"/>
         <field name="package_id"/>
         <field name="result_package_id"/>
-        <field name="piece_quantity" sum="Total"/>
-        <field name="nominal_weight_kg"/>
-        <field name="expected_weight_kg" sum="Total"/>
-        <field name="weight_kg"/>
-        <field name="variance_weight_kg" sum="Total"/>
-        <field name="report_absolute_variance_kg" sum="Total"/>
+        <field name="piece_quantity" optional="hide" string="Recorded Pieces Snapshot"/>
+        <field name="nominal_weight_kg" optional="hide"/>
+        <field name="expected_weight_kg" optional="hide"/>
+        <field name="weight_kg" optional="hide" string="Recorded Weight Snapshot (KG)"/>
+        <field name="variance_weight_kg" optional="hide"/>
         <field name="report_variance_percent"/>
-        <field name="report_net_kg" sum="Total"/>
-        <field name="original_measurement"/>
+        <field name="original_measurement" optional="hide"/>
         <field name="original_uom_id"/>
         <field name="measured_by_id"/>
         <field name="exception_id"/>
         <field name="original_ledger_id"/>
-      <field name="report_movement_kg" sum="Movement volume KG"/></list>
+      </list>
     </field>
   </record>
   <record id="view_cw_movement_report_search" model="ir.ui.view">
@@ -93,7 +91,7 @@
       <pivot string="Posted Movement Weight (KG)">
         <field name="product_id" type="row"/>
         <field name="report_movement_kg" type="measure"/>
-        <field name="expected_weight_kg" type="measure"/>
+        <field name="report_expected_kg" type="measure"/>
         <field name="report_absolute_variance_kg" type="measure"/>
       </pivot>
     </field>
@@ -105,7 +103,7 @@
       <graph string="Posted Movement Weight (KG)" type="bar">
         <field name="product_id" type="row"/>
         <field name="report_movement_kg" type="measure"/>
-        <field name="expected_weight_kg" type="measure"/>
+        <field name="report_expected_kg" type="measure"/>
         <field name="report_absolute_variance_kg" type="measure"/>
       </graph>
     </field>

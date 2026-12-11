@@ -475,6 +475,19 @@ class ExceptionReviewReporting(models.Model):
 class LedgerReporting(models.Model):
     _inherit = 'gt.cw.ledger'
 
+    # Raw snapshots can be final counted totals on control events. They are
+    # evidence, not additive movement measures. Explicit ORM :sum remains
+    # available to the service's verified comparable-event domains.
+    piece_quantity = fields.Float(aggregator=False)
+    weight_kg = fields.Float(aggregator=False)
+    nominal_weight_kg = fields.Float(aggregator=False)
+    expected_weight_kg = fields.Float(aggregator=False)
+    variance_weight_kg = fields.Float(aggregator=False)
+    original_measurement = fields.Float(aggregator=False)
+    report_movement_pieces = fields.Float('Movement Pieces', compute='_report_metrics', store=True, digits=(24, 9))
+    report_net_pieces = fields.Float('Net Company Pieces', compute='_report_metrics', store=True, digits=(24, 9))
+    report_expected_kg = fields.Float('Comparable Expected Weight (KG)', compute='_report_metrics', store=True, digits=(24, 9))
+    report_variance_kg = fields.Float('Comparable Variance (KG)', compute='_report_metrics', store=True, digits=(24, 9))
     report_net_kg = fields.Float('Net Company Change (KG)', compute='_report_metrics', store=True, digits=(24, 9))
     report_absolute_variance_kg = fields.Float('Absolute Variance (KG)', compute='_report_metrics', store=True, digits=(24, 9))
     report_movement_kg = fields.Float('Movement Volume (KG)', compute='_report_metrics', store=True, digits=(24, 9),
@@ -503,17 +516,23 @@ class LedgerReporting(models.Model):
             event.report_complete_return = complete
             event.report_return_difference_kg = event.cumulative_returned_weight_kg - original.weight_kg if complete else 0
 
-    @api.depends('transaction_type', 'weight_kg', 'signed_weight_delta_kg', 'location_id.usage',
-                 'location_dest_id.usage', 'expected_weight_kg', 'variance_weight_kg')
+    @api.depends('transaction_type', 'weight_kg', 'piece_quantity', 'signed_weight_delta_kg', 'signed_piece_delta',
+                 'location_id.usage', 'location_dest_id.usage', 'expected_weight_kg', 'variance_weight_kg')
     def _report_metrics(self):
         for event in self:
             comparable = event.transaction_type in COMPARABLE
             if event.transaction_type in ('opening', 'inventory', 'correction'):
                 net = event.signed_weight_delta_kg
+                net_pieces = event.signed_piece_delta
             else:
-                net = event.weight_kg * (int(event.location_dest_id.usage == 'internal') -
-                                         int(event.location_id.usage == 'internal'))
+                direction = int(event.location_dest_id.usage == 'internal') - int(event.location_id.usage == 'internal')
+                net = event.weight_kg * direction
+                net_pieces = event.piece_quantity * direction
             event.report_net_kg = net
+            event.report_net_pieces = net_pieces
+            event.report_movement_pieces = event.piece_quantity if comparable else 0
+            event.report_expected_kg = event.expected_weight_kg if comparable else 0
+            event.report_variance_kg = event.variance_weight_kg if comparable else 0
             event.report_movement_kg = event.weight_kg if comparable else 0
             event.report_absolute_variance_kg = abs(event.variance_weight_kg) if comparable else 0
 

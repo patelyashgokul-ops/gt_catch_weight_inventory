@@ -69,6 +69,18 @@ class TestReporting(CatchWeightCase, HttpCase):
         self.assert_weight(sum(data['movements'][k]['correction_kg'] for k in ['inventory', 'correction']), -23.1)
         self.assert_weight(data['movements']['internal']['weight_kg'], 197.1)
         self.assertEqual(data['movements']['internal']['net_kg'], 0)
+        ledger = self.env['gt.cw.ledger'].with_user(self.auditor)
+        sums = ledger._read_group([('company_id', '=', self.company.id), ('product_id', '=', self.product.id)], [],
+            ['report_net_pieces:sum', 'report_net_kg:sum', 'report_movement_pieces:sum',
+             'report_movement_kg:sum', 'report_expected_kg:sum', 'report_variance_kg:sum'])[0]
+        self.assertEqual(sums[0], 93)
+        self.assert_weight(sums[1], 916.4)
+        self.assertEqual(sums[2], 175)
+        self.assert_weight(sums[3], 1726)
+        self.assertEqual(sums[4], 1750)
+        self.assert_weight(sums[5], -24)
+        for name in ('piece_quantity', 'weight_kg', 'nominal_weight_kg', 'original_measurement'):
+            self.assertFalse(ledger._fields[name].aggregator, 'Raw snapshots must not create misleading native grouped totals')
         self.assertEqual(data['variance']['expected_kg'], 1750)
         self.assert_weight(data['variance']['actual_kg'], 1726)
         self.assertEqual(sum(r['pieces'] for r in data['rows']), 93)
