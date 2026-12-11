@@ -10,6 +10,15 @@ from .test_inventory_execution import TestInventoryExecution
 
 @tagged('post_install', '-at_install', 'gt_cw_phase4', 'gt_cw_phase4_acceptance')
 class TestPhase4Acceptance(TestInventoryExecution):
+    def test_p4_context_default_quant_quantity_is_revision_fenced(self):
+        revisions = self.env['gt.cw.stock.revision']
+        before = revisions._version(self.company, self.product)
+        quant = self.env['stock.quant'].with_context(default_product_id=self.product.id,
+            default_location_id=self.location.id, default_quantity=10).create({})
+        self.assertEqual(quant.quantity, 10)
+        self.assertGreater(revisions._version(self.company, self.product), before,
+            'Context-default physical quantity must participate in the activation fence and stock revision')
+
     def _opening(self, config=None, requester=None, reviewer=None):
         request = self.env['gt.cw.opening'].with_user(requester or self.operator).create({
             'company_id': self.company.id, 'config_id': (config or self.config).id,
