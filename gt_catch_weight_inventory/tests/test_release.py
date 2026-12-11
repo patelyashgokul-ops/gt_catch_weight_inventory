@@ -251,6 +251,19 @@ class TestRelease(CatchWeightCase):
         self.assertEqual(correction.state, 'approved',
                          'A standard movement in another company must not invalidate this company approval')
 
+    def test_release_package_protection_is_company_specific(self):
+        self.activate(0, 0)
+        foreign = self.env['stock.package'].with_user(self.multi_manager).with_context(
+            allowed_company_ids=self.other_company.ids)
+        package = foreign.create({'name': 'Ordinary stock in company B'})
+        parent = foreign.create({'name': 'Ordinary company B outer package'})
+        foreign.env['stock.quant'].create({'product_id': self.product.id,
+            'location_id': self.other_location.id, 'package_id': package.id, 'quantity': 1})
+        self.assertEqual(package.company_id, self.other_company)
+        package.write({'parent_package_id': parent.id})
+        self.assertEqual(package.parent_package_id, parent,
+                         'Operational tracking in A must not change ordinary package behavior in B')
+
 
 @tagged('post_install', '-at_install', 'gt_cw_release')
 class TestReleaseHttp(CatchWeightCase, HttpCase):
