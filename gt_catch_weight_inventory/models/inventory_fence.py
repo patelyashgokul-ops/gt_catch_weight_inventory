@@ -2,6 +2,7 @@
 from odoo import _, api, models
 from odoo.exceptions import ValidationError
 from .stock_engine import IDENTITY, INPUT
+from .inventory_control import atomic
 
 
 class FencedMove(models.Model):
@@ -40,14 +41,27 @@ class FencedQuant(models.Model):
         return super().action_apply_inventory(date=date)
 
     @api.model_create_multi
+    @atomic
     def create(self, vals_list):
-        identities = []
+        # Read the same effective defaults that the base ORM will apply later.
+        # Do not materialize quantity/count fields into vals: doing so would
+        # change the standard inventory-mode creation contract.
+        missing = set().union(*({'product_id', 'location_id', 'quantity'} - set(v) for v in vals_list)) if vals_list else set()
+        defaults = self.default_get(sorted(missing)) if missing else {}
+        identities, guarded = [], []
         for values in vals_list:
-            product = values.get('product_id') or self.env.context.get('default_product_id')
-            location = self.env['stock.location'].browse(values.get('location_id') or self.env.context.get('default_location_id'))
-            if product and location and (values.get('quantity') or values.get('inventory_quantity') or values.get('inventory_quantity_auto_apply')):
-                identities.append(((location.company_id or self.env.company).id, product))
+            effective = dict(defaults, **values)
+            product = self.env['product.product'].browse(effective.get('product_id'))
+            location = self.env['stock.location'].browse(effective.get('location_id'))
+            count_input = any(name in values or 'default_' + name in self.env.context
+                              for name in ('inventory_quantity', 'inventory_quantity_auto_apply'))
+            if product and location and (effective.get('quantity') or count_input):
+                company = location.company_id or self.env.company
+                identities.append((company.id, product.id))
+                guarded.append((product, company))
         self.env['gt.cw.stock.revision']._acquire(identities, changed=True)
+        for product, company in guarded:
+            self._cw_guard(product, company)
         return super().create(vals_list)
 
     def write(self, values):

@@ -46,7 +46,7 @@ def operation(local, product, qty, weight, source, dest, original=None):
     return m, line
 
 
-for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'two_corrections',
+for case in ('activation_receipt', 'activation_delivery', 'activation_context_quant', 'two_activations', 'two_corrections',
              'dual_delivery', 'approval_consumption', 'changed_returns', 'unconfigured_receipt'):
     with registry.cursor() as cr:
         local = api.Environment(cr, 1, context)
@@ -80,7 +80,7 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
                 'maximum_weight_per_piece': 10.5, 'tolerance_policy': 'approval'})
             config.action_request_pending()
             opening = prepare_opening(config)
-            if case not in ('activation_receipt', 'activation_delivery', 'two_activations'):
+            if case not in ('activation_receipt', 'activation_delivery', 'activation_context_quant', 'two_activations'):
                 opening.with_user(manager).action_post()
 
         def correction(count, kg, kind='weight'):
@@ -105,6 +105,8 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
             second_manager = actor(local, 'p4_second_manager_' + suffix, 'manager')
             tasks = [('gt.cw.opening', opening.id, manager.id),
                      ('gt.cw.opening', opening.id, second_manager.id)]
+        elif case == 'activation_context_quant':
+            tasks = [('gt.cw.opening', opening.id), ('context_quant', product.id)]
         elif case in ('activation_receipt', 'activation_delivery'):
             source, dest = (supplier, location) if case == 'activation_receipt' else (location, customer)
             move, line = operation(local, product, 10, None, source, dest)
@@ -130,7 +132,7 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
         else:
             move, line = operation(local, product, 10, None, supplier, location)
             tasks = [('new_configuration', product.id), ('stock.move', move.id)]
-        product_id, manager_id, operator_id = product.id, manager.id, operator.id
+        product_id, manager_id, operator_id, location_id = product.id, manager.id, operator.id, location.id
         local.flush_all()
         cr.commit()
     barrier, release = Barrier(2), Event()
@@ -159,6 +161,9 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
                     execution_user = local.uid if model == 'stock.move' else posting_user
                     if model == 'stock.move':
                         local[model].browse(identifier)._action_done()
+                    elif model == 'context_quant':
+                        local['stock.quant'].with_context(default_product_id=product_id,
+                            default_location_id=location_id, default_quantity=10).create({})
                     elif model == 'new_configuration':
                         cfg = local['gt.cw.config'].with_user(manager_id).create({'product_id': product_id,
                             'company_id': company_id, 'nominal_weight_per_piece': 10})
@@ -214,6 +219,8 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
             assert sum(o['status'] == 'posted' for o in outcomes) == 1
         if case == 'two_activations':
             assert len({o['user_id'] for o in outcomes}) == 2, 'Activation race must use two distinct actual managers'
+            assert sum(o['status'] == 'posted' for o in outcomes) == 1
+        if case == 'activation_context_quant':
             assert sum(o['status'] == 'posted' for o in outcomes) == 1
         if case == 'approval_consumption':
             assert pieces == 20 and weight == 215 and len(events) == 1

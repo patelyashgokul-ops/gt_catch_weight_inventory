@@ -18,6 +18,22 @@ class TestPhase4Acceptance(TestInventoryExecution):
         self.assertEqual(quant.quantity, 10)
         self.assertGreater(revisions._version(self.company, self.product), before,
             'Context-default physical quantity must participate in the activation fence and stock revision')
+        version = revisions._version(self.company, self.product)
+        empty = self.env['stock.quant'].with_context(default_product_id=self.product.id,
+            default_location_id=self.location.id, default_quantity=10).create({'quantity': 0})
+        self.assertEqual(empty.quantity, 0)
+        self.assertEqual(revisions._version(self.company, self.product), version)
+        opening = self._opening()
+        opening.line_ids.write({'measured_actual_weight': 100})
+        opening.action_submit()
+        opening.with_user(self.manager).action_approve()
+        opening.with_user(self.manager).action_post()
+        version = revisions._version(self.company, self.product)
+        with self.assertRaises(ValidationError):
+            self.env['stock.quant'].with_context(default_product_id=self.product.id,
+                default_location_id=self.location.id, default_quantity=10).create({})
+        self.assertEqual(revisions._version(self.company, self.product), version)
+        self.assert_stock(self.location, 10, 100)
 
     def _opening(self, config=None, requester=None, reviewer=None):
         request = self.env['gt.cw.opening'].with_user(requester or self.operator).create({
