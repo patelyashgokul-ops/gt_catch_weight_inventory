@@ -28,11 +28,22 @@ class WeightService(models.AbstractModel):
 
     def _unit_factor(self, uom):
         uom.ensure_one()
-        if uom == self.env.ref('uom.product_uom_kgm'):
+        kg, lb = self.env.ref('uom.product_uom_kgm'), self.env.ref('uom.product_uom_lb')
+        if uom not in (kg, lb):
+            raise ValidationError(_("Catch weight supports kilograms and pounds only."))
+        gram, ounce = self.env.ref('uom.product_uom_gram'), self.env.ref('uom.product_uom_oz')
+        # Verified Odoo 20 reference definitions. Native LB uses rounded ounces;
+        # canonical actual KG continues to use the exact international pound.
+        for unit, parent, relative, factor in ((gram, False, '1', '1'),
+                (kg, gram.id, '1000', '1000'), (ounce, gram.id, '28.3495', '28.3495'),
+                (lb, ounce.id, '16', '453.592')):
+            if (unit.relative_uom_id.id != parent or Decimal(str(unit.relative_factor)) != Decimal(relative)
+                    or abs(Decimal(str(unit.factor)) - Decimal(factor)) > Decimal('0.000000001')):
+                raise ValidationError(_('The verified KG/LB reference definitions changed. Restore the standard unit references before catch-weight execution.'))
+        if uom == kg:
             return Decimal('1')
-        if uom == self.env.ref('uom.product_uom_lb'):
+        if uom == lb:
             return Decimal('0.45359237')
-        raise ValidationError(_("Catch weight supports kilograms and pounds only."))
 
     def _to_kg(self, value, uom, *, zero=False):
         # Canonical boundary: 9 decimal KG places, once on measurement entry.

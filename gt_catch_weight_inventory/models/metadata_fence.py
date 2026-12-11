@@ -49,7 +49,8 @@ class MetadataFence(models.AbstractModel):
 
     def _configuration(self, products):
         units = self.env['uom.uom'].browse([self.env.ref(key).id for key in
-            ('uom.product_uom_unit', 'uom.product_uom_kgm', 'uom.product_uom_lb')])
+            ('uom.product_uom_unit', 'uom.product_uom_gram', 'uom.product_uom_oz',
+             'uom.product_uom_kgm', 'uom.product_uom_lb')])
         self._acquire(products.product_tmpl_id, units)
 
     def _stock(self, configs, lines=None, controls=None):

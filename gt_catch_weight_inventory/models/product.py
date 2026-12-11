@@ -41,7 +41,8 @@ class UnitOfMeasure(models.Model):
         if {'relative_factor', 'relative_uom_id', 'factor'} & vals.keys():
             self.env['gt.cw.metadata']._acquire(self)
             unit = self.env.ref('uom.product_uom_unit')
-            mass_ids = [self.env.ref(key).id for key in ('uom.product_uom_kgm', 'uom.product_uom_lb')]
+            mass_ids = [self.env.ref(key).id for key in ('uom.product_uom_kgm', 'uom.product_uom_lb',
+                                                       'uom.product_uom_gram', 'uom.product_uom_oz')]
             configs = self.env['gt.cw.config'].sudo().with_context(active_test=False)
             if unit in self and configs.search_count([], limit=1):
                 raise ValidationError(_("The piece reference unit is protected by catch-weight configuration."))

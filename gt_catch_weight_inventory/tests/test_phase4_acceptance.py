@@ -265,6 +265,21 @@ class TestPhase4Acceptance(TestInventoryExecution):
         with self.assertRaises(AccessError):
             evidence.unlink()
 
+    def test_p4_reference_units_and_notification_context_cannot_be_forged(self):
+        for unit in (self.unit, self.kg, self.lb, self.env.ref('uom.product_uom_gram'), self.env.ref('uom.product_uom_oz')):
+            with self.assertRaises(ValidationError):
+                unit.write({'factor': 2})
+        with self.assertRaises(ValidationError), self.cr.savepoint():
+            self.env.flush_all()
+            self.cr.execute('UPDATE uom_uom SET factor=2 WHERE id=%s', [self.kg.id])
+            self.env.invalidate_all()
+            self.config._validate_configuration()
+        request = self._opening()
+        request.with_context(mail_activity_automation_skip=True).action_submit()
+        self.assertEqual(len(request.activity_ids), 1)
+        request.with_user(self.manager).with_context(mail_activity_automation_skip=True).action_approve()
+        self.assertFalse(request.activity_ids)
+
     def test_p4_t64_t65_foreign_adjustment_exception_and_attachment(self):
         foreign_manager = self.make_user('p4_foreign_manager', 'group_cw_manager', [self.other_company])
         foreign_operator = self.make_user('p4_foreign_operator', 'group_cw_operator', [self.other_company])
