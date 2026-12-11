@@ -9,4 +9,9 @@
     .cw-distribution { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; }
     th { white-space: nowrap; }
     .form-select { max-width: 240px; }
+    @media (max-width: 600px) {
+        padding: 16px !important;
+        .cw-distribution { grid-template-columns: minmax(0, 1fr); }
+        .cw-panel { padding: 16px; }
+    }
 }

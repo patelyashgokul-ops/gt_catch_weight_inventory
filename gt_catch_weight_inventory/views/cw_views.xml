@@ -1,3 +1,4 @@
+<?xml version='1.0' encoding='utf-8'?>
 <odoo>
 <record id="view_cw_config_list" model="ir.ui.view"><field name="name">gt.cw.config.list</field>
 <field name="model">gt.cw.config</field><field name="arch" type="xml"><list><field name="product_id"/><field name="company_id"/><field name="state"/><field name="display_weight_uom_id"/><field name="nominal_weight_per_piece"/><field name="weight_rounding"/></list></field></record>
@@ -7,7 +8,7 @@
 <button name="action_reset_draft" type="object" string="Reset to Draft" invisible="state != 'pending'" groups="gt_catch_weight_inventory.group_cw_manager"/>
 <button name="action_prepare_opening" type="object" string="Prepare Measured Opening" invisible="state != 'pending'" groups="gt_catch_weight_inventory.group_cw_manager"/>
 <field name="state" widget="statusbar" readonly="1" statusbar_visible="draft,pending,active,archived"/></header><sheet>
-<div class="alert alert-info" role="alert">Pending Activation does not enable tracking.
+<div class="alert alert-info" role="status" invisible="state == 'active'">Pending Activation does not enable tracking.
 Activation requires independently measured opening stock, an independent manager approval, and separate posting.
 Prepare opening measurements and independent review in Opening Balances.</div>
 <group><group><field name="active" invisible="1"/><field name="company_id"/><field name="product_id"/>
