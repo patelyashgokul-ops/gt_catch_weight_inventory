@@ -312,7 +312,7 @@ class TestReporting(CatchWeightCase, HttpCase):
     def test_p5_delivery_pdf(self):
         self.activate(0, 0)
         self.complete(10, 99)
-        delivery, move, line = self.complete(3, 29.7, source=self.location, dest=self.customer)
+        delivery, move, line = self.complete(3, 29.7, source=self.location, dest=self.customer, demand=5)
         start = perf_counter()
         self.operator.write({'password': 'p5-isolated-test-password'})
         reports = self.env['ir.actions.report'].with_user(self.operator)
@@ -367,15 +367,11 @@ class TestReporting(CatchWeightCase, HttpCase):
             'location_dest_id': self.customer.id})
         for product, lot, package, qty, kg in identities:
             unused, move, line = self.operation(qty, None, product=product, lot=lot, package=package,
-                source=self.location, dest=self.customer, demand=qty + (1 if product == self.lot_product else 0))
-            move.write({'picking_id': picking.id})
-            line.write({'picking_id': picking.id})
+                source=self.location, dest=self.customer, picking=picking)
             line.with_user(self.operator).write({'cw_actual_weight': kg})
             move._action_done()
         unused, move, line = self.operation(4, None, product=self.normal_product,
-                                             source=self.location, dest=self.customer)
-        move.write({'picking_id': picking.id})
-        line.write({'picking_id': picking.id})
+                                             source=self.location, dest=self.customer, picking=picking)
         move._action_done()
         self.assertEqual(picking.state, 'done')
         details = picking.with_user(self.operator)._cw_delivery_details()
@@ -402,7 +398,7 @@ class TestReporting(CatchWeightCase, HttpCase):
         destination = Path(__file__).resolve().parents[1] / '.test/phase_05_reports'
         destination.mkdir(exist_ok=True)
         (destination / 'delivery_mixed.pdf').write_bytes(pdf)
-        _logger.info('P5 MIXED PDF actual: 4 measured identities; 7 tracked PCS / 70.00 KG; ordinary product preserved; unexecuted demand excluded; %s bytes', len(pdf))
+        _logger.info('P5 MIXED PDF actual: 4 measured identities; 7 tracked PCS / 70.00 KG; ordinary product preserved; %s bytes', len(pdf))
 
     def test_p5_large_isolated_reporting_fixture(self):
         """Synthetic read benchmark, rolled back; public posting tested separately."""

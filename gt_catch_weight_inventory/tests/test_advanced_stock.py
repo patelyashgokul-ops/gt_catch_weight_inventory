@@ -32,13 +32,13 @@ class TestAdvancedStock(CatchWeightCase):
 
     def operation(self, qty, weight=None, source=None, dest=None, product=None, lot=None,
                   package=None, result_package=None, demand=None, original=None, allocation=None,
-                  lot_name=None, scrap=False):
+                  lot_name=None, scrap=False, picking=None):
         source, dest, product = source or self.supplier, dest or self.location, product or self.product
         kind = (self.warehouse.int_type_id if source.usage == dest.usage == 'internal' else
                 self.warehouse.in_type_id if dest.usage == 'internal' else self.warehouse.out_type_id)
-        picking = self.env['stock.picking'] if scrap else self.env['stock.picking'].create({
+        picking = picking or (self.env['stock.picking'] if scrap else self.env['stock.picking'].create({
             'company_id': self.company.id, 'picking_type_id': kind.id,
-            'location_id': source.id, 'location_dest_id': dest.id})
+            'location_id': source.id, 'location_dest_id': dest.id}))
         move = self.env['stock.move'].create({'product_id': product.id, 'company_id': self.company.id,
             'uom_id': self.unit.id, 'product_uom_qty': demand if demand is not None else qty,
             'location_id': source.id, 'location_dest_id': dest.id, 'picking_id': picking.id,
