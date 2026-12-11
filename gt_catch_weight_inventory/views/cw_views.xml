@@ -6,7 +6,7 @@
 <button name="action_request_pending" type="object" string="Mark Pending Activation" invisible="state != 'draft'" groups="gt_catch_weight_inventory.group_cw_manager"/>
 <button name="action_reset_draft" type="object" string="Reset to Draft" invisible="state != 'pending'" groups="gt_catch_weight_inventory.group_cw_manager"/>
 <button name="action_prepare_opening" type="object" string="Prepare Measured Opening" invisible="state != 'pending'" groups="gt_catch_weight_inventory.group_cw_manager"/>
-<field name="state" widget="statusbar" readonly="1" statusbar_visible="draft,pending,archived"/></header><sheet>
+<field name="state" widget="statusbar" readonly="1" statusbar_visible="draft,pending,active,archived"/></header><sheet>
 <div class="alert alert-info" role="alert">Pending Activation does not enable tracking.
 Activation requires independently measured opening stock, an independent manager approval, and separate posting.
 Prepare opening measurements and independent review in Opening Balances.</div>

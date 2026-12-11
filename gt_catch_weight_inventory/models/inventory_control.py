@@ -382,6 +382,29 @@ class Opening(models.Model):
 
     line_ids = fields.One2many('gt.cw.control.line', 'opening_id', readonly=True)
     stock_snapshot = fields.Char(readonly=True)
+    missing_measurement_count = fields.Integer(compute='_readiness', compute_sudo=False)
+    snapshot_status = fields.Selection([('unprepared', 'Not Prepared'), ('current', 'Current Snapshot'),
+        ('stale', 'Stale Snapshot'), ('posted', 'Posted Historical Opening')], compute='_readiness', compute_sudo=False)
+    activation_ready = fields.Boolean(compute='_readiness', compute_sudo=False)
+
+    @api.depends('state', 'stock_snapshot', 'line_ids.measured_at', 'line_ids.measured_weight_kg',
+                 'line_ids.system_piece_quantity', 'config_id.write_date')
+    def _readiness(self):
+        for request in self:
+            request.missing_measurement_count = len(request.line_ids.filtered(
+                lambda l: l.system_piece_quantity > 0 and (not l.measured_at or l.measured_weight_kg <= 0)))
+            status = 'unprepared'
+            if request.state == 'posted':
+                status = 'posted'
+            elif request.stock_snapshot:
+                try:
+                    unused, current = self.env['gt.cw.inventory']._snapshot(request.config_id)
+                    status = 'current' if current == request.stock_snapshot else 'stale'
+                except ValidationError:
+                    status = 'stale'
+            request.snapshot_status = status
+            request.activation_ready = (request.state == 'approved' and status == 'current'
+                                        and not request.missing_measurement_count)
     @atomic
     def action_prepare(self):
         self._authorize()
@@ -423,11 +446,12 @@ class ControlLine(models.Model):
     location_id = fields.Many2one('stock.location', required=True, check_company=True, ondelete='restrict')
     lot_id = fields.Many2one('stock.lot', check_company=True, ondelete='restrict')
     package_id = fields.Many2one('stock.package', check_company=True, ondelete='restrict')
-    system_piece_quantity = fields.Float(readonly=True, digits=(24, 9))
-    system_weight_kg = fields.Float(readonly=True, digits=(24, 9))
-    counted_piece_quantity = fields.Float(digits=(24, 9))
-    measured_actual_weight = fields.Float(digits=(24, 9))
-    weight_uom_id = fields.Many2one('uom.uom', required=True, default=lambda self: self.env.ref('uom.product_uom_kgm'))
+    system_piece_quantity = fields.Float('Standard Odoo Pieces', readonly=True, digits=(24, 9))
+    system_weight_kg = fields.Float('Current Actual KG', readonly=True, digits=(24, 9))
+    counted_piece_quantity = fields.Float('Physical Counted Pieces', digits=(24, 9))
+    measured_actual_weight = fields.Float('Measured Total Weight', digits=(24, 9))
+    weight_uom_id = fields.Many2one('uom.uom', required=True, default=lambda self: self.env.ref('uom.product_uom_kgm'),
+        domain=lambda self: [('id', 'in', [self.env.ref('uom.product_uom_kgm').id, self.env.ref('uom.product_uom_lb').id])])
     measured_weight_kg = fields.Float(readonly=True, digits=(24, 9))
     measured_by_id = fields.Many2one('res.users', readonly=True)
     measured_at = fields.Datetime(readonly=True)

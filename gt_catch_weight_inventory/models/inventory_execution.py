@@ -1,6 +1,6 @@
 """Exact inventory posting adapters, isolated from ordinary measured movements.
 
-This integration is not enabled until Phase 4 acceptance verification is complete.
+Public posting actions authorize and invoke these private atomic execution adapters.
 """
 from contextvars import ContextVar
 
@@ -67,6 +67,7 @@ class OpeningExecution(models.Model):
             'activated_at': fields.Datetime.now()})
         super(CatchWeightConfig, self.config_id).write({'state': 'active', 'activation_date': event.activated_at})
         self._set({'state': 'posted', 'posted_by_id': self.env.uid, 'posted_at': fields.Datetime.now()})
+        self.env['gt.cw.inventory']._invalidate_products([(self.company_id.id, self.product_id.id)])
 
 
 class InventoryExecution(models.AbstractModel):
@@ -180,7 +181,7 @@ class AdjustmentExecution(models.Model):
     @atomic
     @posting
     def _post_verified(self):
-        """Private, still unreachable through the disabled public posting action."""
+        """Execute the independently approved public posting request atomically."""
         self._authorize(manager=True)
         self._lock()
         if self.state != 'approved':

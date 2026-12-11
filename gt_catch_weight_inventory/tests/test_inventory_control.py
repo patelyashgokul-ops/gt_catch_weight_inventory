@@ -34,6 +34,9 @@ class TestInventoryControl(CatchWeightCase):
         self.stock(40, second)
         opening = self.opening()
         self.assertEqual(sorted(opening.line_ids.mapped('system_piece_quantity')), [40, 60])
+        self.assertEqual(opening.missing_measurement_count, 2)
+        self.assertEqual(opening.snapshot_status, 'current')
+        self.assertFalse(opening.activation_ready)
         with self.assertRaises(ValidationError):
             opening.action_submit()
         for line in opening.line_ids:
@@ -43,9 +46,11 @@ class TestInventoryControl(CatchWeightCase):
         self.assertEqual(sum(opening.line_ids.mapped('measured_weight_kg')), 986.5)
         opening.with_user(self.manager).action_approve()
         self.assertEqual(opening.approved_by_id, self.manager)
+        self.assertTrue(opening.activation_ready)
         self.assertEqual(sum(self.env['stock.quant'].search([('product_id', '=', self.product.id)]).mapped('quantity')), 100)
         opening.with_user(self.manager).action_post()
         self.assertEqual(self.config.state, 'active')
+        self.assertEqual(opening.snapshot_status, 'posted')
         self.assertEqual(len(self.env['gt.cw.ledger'].search([('product_id', '=', self.product.id)])), 2)
 
     def test_zero_opening_review_and_posting_gate(self):

@@ -45,6 +45,9 @@
             <field name="posted_by_id"/>
             <field name="posted_at"/>
             <field name="snapshot_identifier"/>
+            <field name="missing_measurement_count"/>
+            <field name="snapshot_status"/>
+            <field name="activation_ready"/>
           </group>
           <field name="line_ids" readonly="state != 'draft'">
             <list create="0" delete="0" editable="bottom">
@@ -55,7 +58,7 @@
               <field name="system_weight_kg" readonly="1"/>
               <field name="counted_piece_quantity" readonly="1"/>
               <field name="measured_actual_weight" readonly="0"/>
-              <field name="weight_uom_id" readonly="0"/>
+              <field name="weight_uom_id" readonly="0" context="{'active_test': False}"/>
               <field name="measured_weight_kg" readonly="1"/>
               <field name="piece_difference" readonly="1"/>
               <field name="weight_difference_kg" readonly="1"/>
@@ -154,7 +157,7 @@
               <field name="system_weight_kg" readonly="1"/>
               <field name="counted_piece_quantity" readonly="0"/>
               <field name="measured_actual_weight" readonly="0"/>
-              <field name="weight_uom_id" readonly="0"/>
+              <field name="weight_uom_id" readonly="0" context="{'active_test': False}"/>
               <field name="measured_weight_kg" readonly="1"/>
               <field name="piece_difference" readonly="1"/>
               <field name="weight_difference_kg" readonly="1"/>
@@ -245,7 +248,7 @@
               <field name="physical_status" readonly="1"/>
               <field name="counted_piece_quantity" readonly="0"/>
               <field name="measured_actual_weight" readonly="0"/>
-              <field name="weight_uom_id" readonly="0"/>
+              <field name="weight_uom_id" readonly="0" context="{'active_test': False}"/>
               <field name="physical_weight_kg" readonly="1"/>
               <field name="physical_piece_difference" readonly="1"/>
               <field name="physical_weight_difference" readonly="1"/>
