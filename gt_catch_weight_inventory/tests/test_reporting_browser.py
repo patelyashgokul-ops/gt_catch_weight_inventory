@@ -19,6 +19,7 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
     complete = TestInventoryExecution.complete
     stock = TestInventoryExecution.stock
     assert_stock = TestInventoryExecution.assert_stock
+    adjustment = TestInventoryExecution.adjustment
 
     def setUp(self):
         super().setUp()
@@ -41,7 +42,8 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
 
         # Core success screenshots are optional; explicitly retain actual evidence.
         with patch.object(ChromeBrowser, '_wait_code_ok', capture):
-            self.browser_js('/odoo/action-%s' % self.env.ref(action).id, code,
+            action_id = action if isinstance(action, int) else self.env.ref(action).id
+            self.browser_js('/odoo/action-%s' % action_id, code,
                             login=user.login, timeout=120, watch=False, debug=False)
 
     def test_p5_headless_dashboard_filters_and_empty_history(self):
@@ -113,6 +115,96 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
                     throw new Error('Missing valid empty dashboard state: ' + document.body.innerText);
                 }
                 if (document.body.innerText.includes('Report unavailable.')) throw new Error('Empty data was treated as failure');
+                console.log('test successful');
+            })();
+        """)
+
+    def _native_form(self, action, field, user, extra=''):
+        self._headless(action, """
+            (async () => {
+                const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+                const wait = async predicate => {
+                    for (let i = 0; i < 150; i++) { if (predicate()) return; await pause(200); }
+                    throw new Error('Native form condition timed out: ' + document.body.innerText);
+                };
+                await wait(() => document.querySelector('.o_form_view') || document.querySelector('.o_data_row'));
+                if (!document.querySelector('.o_form_view')) document.querySelector('.o_data_row .o_data_cell').click();
+                await wait(() => document.querySelector('.o_form_view [name=%s]'));
+                %s
+                console.log('test successful');
+            })();
+        """ % (field, extra), user=user)
+
+    def test_p5_headless_native_workflows_and_reports(self):
+        self.config.write({'tolerance_enabled': True, 'minimum_weight_per_piece': 9,
+                           'maximum_weight_per_piece': 11, 'tolerance_policy': 'approval'})
+        self.activate(10, 100)
+        correction = self.adjustment(10, 99)
+        picking, move, line = self.operation(10, 120)
+        exception = self.env['gt.cw.exception'].with_user(self.operator).create({
+            'company_id': self.company.id, 'config_id': self.config.id, 'move_line_id': line.id,
+            'assigned_user_id': self.manager.id, 'reason': 'Independent measured browser exception review'})
+        exception.action_submit()
+        exception.with_user(self.manager).action_review()
+        reconciliation = self.env['gt.cw.reconciliation'].with_user(self.supervisor).create({
+            'company_id': self.company.id, 'config_id': self.config.id})
+        reconciliation.action_check()
+        self._native_form('gt_catch_weight_inventory.action_cw_opening', 'config_id', self.operator)
+        self._native_form('gt_catch_weight_inventory.action_cw_exception', 'config_id', self.operator,
+            "if (document.querySelector('button[name=action_approve]')) throw new Error('Operator gained approval shortcut');")
+        self._native_form('gt_catch_weight_inventory.action_cw_exception', 'config_id', self.manager,
+            "if (!document.querySelector('button[name=action_approve]')) throw new Error('Independent review action missing');")
+        self._native_form('gt_catch_weight_inventory.action_cw_reconciliation', 'config_id', self.supervisor)
+        self._native_form('gt_catch_weight_inventory.action_cw_adjustment', 'config_id', self.manager, """
+            const post = document.querySelector('button[name=action_post]');
+            if (!post) throw new Error('Approved correction has no authorized posting action');
+            post.click();
+            await wait(() => !document.querySelector('button[name=action_post]'));
+        """)
+        self.env.invalidate_all()
+        self.assertEqual(correction.state, 'posted')
+        self.assertEqual(exception.state, 'invalidated')
+        self.assert_stock(self.location, 10, 99)
+        action = self.env['ir.actions.act_window'].create({'name': 'Isolated measured operation',
+            'res_model': 'stock.move.line', 'view_mode': 'form', 'res_id': line.id,
+            'view_id': self.env.ref('stock.view_move_line_form').id})
+        self._native_form(action.id, 'cw_actual_weight', self.operator, """
+            const input = document.querySelector('[name=cw_actual_weight] input');
+            if (!input || input.disabled || input.readOnly) throw new Error('Measurement entry is not usable');
+            input.value = '119';
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            input.dispatchEvent(new Event('change', {bubbles: true}));
+            await wait(() => document.querySelector('.o_form_status_indicator_buttons:not(.invisible) .o_form_button_save'));
+            document.querySelector('.o_form_status_indicator_buttons:not(.invisible) .o_form_button_save').click();
+            await wait(() => document.querySelector('.o_form_status_indicator_buttons.invisible'));
+        """)
+        self.env.invalidate_all()
+        self.assertEqual(line.cw_actual_weight_kg, 119)
+        self.assertNotEqual(picking.state, 'done')
+        for report in ['movements', 'variance', 'corrections', 'returns', 'reconciliation']:
+            self._headless('gt_catch_weight_inventory.action_cw_report_' + report, """
+                (async () => {
+                    for (let i = 0; i < 150; i++) {
+                        if (document.querySelector('.o_list_view')) { console.log('test successful'); return; }
+                        await new Promise(resolve => setTimeout(resolve, 200));
+                    }
+                    throw new Error('Authorized native report did not load: ' + document.body.innerText);
+                })();
+            """)
+
+    def test_p5_headless_mobile_dashboard(self):
+        self.activate(0, 0)
+        self.complete(10, 99)
+        self.browser_size = '390x844'
+        self._headless('gt_catch_weight_inventory.action_cw_dashboard', """
+            (async () => {
+                for (let i = 0; i < 150; i++) {
+                    if (document.querySelectorAll('.cw-kpis strong').length === 6) break;
+                    await new Promise(resolve => setTimeout(resolve, 200));
+                }
+                const root = document.querySelector('.o_gt_cw_dashboard');
+                if (!root || root.scrollWidth > root.clientWidth + 1) throw new Error('Mobile dashboard overflows its viewport');
+                document.querySelector('.cw-kpis').scrollIntoView({block: 'start'});
                 console.log('test successful');
             })();
         """)

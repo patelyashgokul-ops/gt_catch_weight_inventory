@@ -51,7 +51,7 @@ export class CatchWeightDashboard extends Component {
         const value = event.target.value;
         this.state.filters[key] = key.endsWith("_id") ? (Number(value) || false) : value;
         if (key === "company_id") {
-            this.state.filters = { company_id: Number(value) };
+            this.state.filters = { company_id: Number(value), identity_kind: this.registerKind };
             this.load();
         }
     }
