@@ -413,7 +413,7 @@ class TestReporting(CatchWeightCase, HttpCase):
         warehouses = [self.warehouse, self.other_warehouse]
         products = self.env['product.product'].create([{'name': 'P5 benchmark %03d' % i,
             'type': 'consu', 'is_storable': True, 'uom_id': self.unit.id,
-            'tracking': 'serial' if i < 2 else 'lot' if i < 5 else 'none'} for i in range(100)])
+            'tracking': 'serial' if i < 2 else 'lot' if i < 5 else False} for i in range(100)])
         locations = [self.env['stock.location'].create([{'name': 'P5 benchmark location %s %02d' % (c.id, i),
             'usage': 'internal', 'company_id': c.id, 'location_id': w.view_location_id.id} for i in range(10)])
             for c, w in zip(companies, warehouses)]
@@ -433,7 +433,7 @@ class TestReporting(CatchWeightCase, HttpCase):
                 count = 19 if serial else 9 if ordinal < 200 else 10
                 pieces = 1 if serial else count
                 lot = self.env['stock.lot']
-                if product.tracking != 'none':
+                if product.tracking:
                     lot = lot.create({'name': 'P5 BENCH LOT %s' % ordinal,
                         'company_id': company.id, 'product_id': product.id})
                 package = self.env['stock.package']
