@@ -7,7 +7,19 @@ class FencedMove(models.Model):
 
     def _action_done(self, cancel_backorder=False):
         self.env['gt.cw.stock.revision']._acquire([(m.company_id.id, m.product_id.id) for m in self])
+        configs = self.env['gt.cw.engine']._configs(self.product_id, self.company_id)
+        self.env['gt.cw.metadata']._stock(configs, lines=self.move_line_ids)
         return super()._action_done(cancel_backorder=cancel_backorder)
+
+
+class FencedMoveLine(models.Model):
+    _inherit = 'stock.move.line'
+
+    def _action_done(self):
+        self.env['gt.cw.stock.revision']._acquire([(l.company_id.id, l.product_id.id) for l in self])
+        configs = self.env['gt.cw.engine']._configs(self.product_id, self.company_id)
+        self.env['gt.cw.metadata']._stock(configs, lines=self)
+        return super()._action_done()
 
 
 class FencedQuant(models.Model):

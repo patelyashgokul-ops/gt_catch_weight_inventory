@@ -9,3 +9,4 @@ from . import inventory_control
 from . import inventory_fence
 from . import inventory_execution
 from . import exception
+from . import metadata_fence

@@ -10,6 +10,7 @@ class StockLot(models.Model):
 
     def write(self, vals):
         if {'product_id', 'company_id', 'name'} & vals.keys():
+            self.env['gt.cw.metadata']._acquire(self)
             if any(self.env[model].sudo().search_count([('lot_id', 'in', self.ids)], limit=1)
                    for model in ('gt.cw.balance', 'gt.cw.ledger')):
                 raise ValidationError(_('Lot/serial identity with catch-weight history is immutable.'))
@@ -20,7 +21,9 @@ class StockLocation(models.Model):
     _inherit = 'stock.location'
 
     def write(self, vals):
-        if {'usage', 'company_id', 'scrap_location'} & vals.keys():
+        if {'usage', 'company_id', 'scrap_location', 'location_id', 'active'} & vals.keys():
+            affected = self.search([('id', 'child_of', self.ids)])
+            self.env['gt.cw.metadata']._acquire(affected)
             if (self.env['gt.cw.balance'].sudo().search_count([('location_id', 'in', self.ids)], limit=1)
                     or self.env['gt.cw.ledger'].sudo().search_count([
                         '|', ('location_id', 'in', self.ids), ('location_dest_id', 'in', self.ids)], limit=1)):
@@ -51,6 +54,12 @@ class StockPackage(models.Model):
             return super().create(vals_list)
 
     def write(self, vals):
+        if {'location_id', 'company_id', 'parent_package_id', 'package_dest_id', 'child_package_ids'} & vals.keys():
+            targets = self
+            for name in ('parent_package_id', 'package_dest_id'):
+                if vals.get(name):
+                    targets |= self.browse(vals[name])
+            self.env['gt.cw.metadata']._acquire(targets)
         dimensions = {'location_id', 'company_id', 'parent_package_id', 'package_dest_id', 'child_package_ids'} & vals.keys()
         changed = any(name == 'child_package_ids' or package[name].id != vals[name]
                       for package in self for name in dimensions)

@@ -63,6 +63,8 @@ class CatchWeightConfig(models.Model):
             vals['configured_by_id'] = self.env.uid
             if not vals.get('active', True) or vals.get('state') == 'archived':
                 vals.update(active=False, state='archived')
+        self.env['gt.cw.metadata']._configuration(self.env['product.product'].browse([
+            v['product_id'] for v in vals_list if v.get('product_id')]))
         self.env['gt.cw.stock.revision']._acquire([
             (v.get('company_id', self.env.company.id), v.get('product_id')) for v in vals_list])
         clean = self.with_context({k: v for k, v in self.env.context.items() if not k.startswith('default_')})

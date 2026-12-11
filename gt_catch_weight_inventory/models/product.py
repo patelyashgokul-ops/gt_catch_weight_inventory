@@ -17,6 +17,7 @@ class ProductTemplate(models.Model):
     def write(self, vals):
         protected = {'uom_id', 'tracking', 'is_storable', 'type', 'company_id'}
         if protected & vals.keys():
+            self.env['gt.cw.metadata']._acquire(self)
             # Narrow existence check crosses company rules intentionally: never return foreign data.
             # Protect shared templates even when another company's configuration is invisible.
             configs = self.env['gt.cw.config'].sudo().with_context(active_test=False)
@@ -37,12 +38,26 @@ class UnitOfMeasure(models.Model):
     _inherit = 'uom.uom'
 
     def write(self, vals):
-        if {'relative_factor', 'relative_uom_id'} & vals.keys():
+        if {'relative_factor', 'relative_uom_id', 'factor'} & vals.keys():
+            self.env['gt.cw.metadata']._acquire(self)
             unit = self.env.ref('uom.product_uom_unit')
             mass_ids = [self.env.ref(key).id for key in ('uom.product_uom_kgm', 'uom.product_uom_lb')]
             configs = self.env['gt.cw.config'].sudo().with_context(active_test=False)
             if unit in self and configs.search_count([], limit=1):
                 raise ValidationError(_("The piece reference unit is protected by catch-weight configuration."))
-            if set(self.ids) & set(mass_ids) and configs.search_count([('display_weight_uom_id', 'in', self.ids)], limit=1):
+            if set(self.ids) & set(mass_ids) and configs.search_count([], limit=1):
                 raise ValidationError(_("Configured weight units cannot change their reference or factor."))
+        return super().write(vals)
+
+
+class ProductIdentity(models.Model):
+    _inherit = 'product.product'
+
+    def write(self, vals):
+        if 'product_tmpl_id' in vals:
+            target = self.env['product.template'].browse(vals['product_tmpl_id'])
+            self.env['gt.cw.metadata']._acquire(self.product_tmpl_id | target)
+            if self.env['gt.cw.config'].sudo().with_context(active_test=False).search_count([
+                    ('product_id', 'in', self.ids)], limit=1):
+                raise ValidationError(_('Configured product template identity is immutable.'))
         return super().write(vals)

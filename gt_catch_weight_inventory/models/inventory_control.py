@@ -63,8 +63,9 @@ class InventoryService(models.AbstractModel):
     _name = 'gt.cw.inventory'
     _description = 'Private Inventory Control Service'
 
-    def _lock(self, config):
+    def _lock(self, config, controls=None, lines=None):
         self.env['gt.cw.stock.revision']._acquire([(config.company_id.id, config.product_id.id)])
+        self.env['gt.cw.metadata']._stock(config, lines=lines, controls=controls)
         self.env['gt.cw.engine']._lock(config)
 
     def _discover(self, config):
@@ -225,7 +226,9 @@ class ControlRequest(models.AbstractModel):
 
     def _lock(self):
         self.ensure_one()
-        self.env['gt.cw.inventory']._lock(self.config_id)
+        self.env['gt.cw.inventory']._lock(self.config_id,
+            controls=self.line_ids if 'line_ids' in self._fields else None,
+            lines=self.move_line_id if 'move_line_id' in self._fields else None)
         self.env.cr.execute('SELECT id FROM %s WHERE id=%%s FOR UPDATE' % self._table, [self.id])
         self.invalidate_recordset()
 
