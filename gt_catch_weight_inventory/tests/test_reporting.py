@@ -106,12 +106,13 @@ class TestReporting(CatchWeightCase):
         self.assertIn("'=HYPERLINK", report.export_csv('stock')['content'])
         # Isolated corruption fixtures: reporting must retain both unmatched sides.
         self.env['gt.cw.balance'].flush_model()
-        self.cr.execute('DELETE FROM gt_cw_balance WHERE product_id=%s', [self.product.id])
+        self.cr.execute('UPDATE gt_cw_balance SET location_id=%s WHERE product_id=%s', [self.target.id, self.product.id])
         self.env.invalidate_all()
         data = report.get_dashboard()
         self.assertTrue(data['incomplete'])
-        self.assertEqual(data['discrepancies'], 1)
-        self.assertIsNone(data['rows'][0]['weight_kg'])
+        self.assertEqual(data['discrepancies'], 2)
+        self.assertIsNone(next(r for r in data['rows'] if r['location_id'] == self.location.id)['weight_kg'])
+        self.assertTrue(any(r['location_id'] == self.target.id and r['weight_kg'] == 100 for r in data['rows']))
 
     def test_p5_snapshot_variance_and_weighted_aggregation(self):
         self.activate(0, 0)

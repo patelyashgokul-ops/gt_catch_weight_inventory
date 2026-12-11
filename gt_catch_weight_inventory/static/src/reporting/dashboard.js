@@ -60,11 +60,14 @@ export class CatchWeightDashboard extends Component {
     open(key) { return this.action.doAction(this.state.data.actions[key]); }
     openLedger(id) { return this.action.doAction({ type: "ir.actions.act_window", res_model: "gt.cw.ledger", res_id: id, views: [[false, "form"]] }); }
     async page(delta) {
+        const generation = this.generation;
         const offset = Math.max(0, this.state.offset + delta);
         try {
             const page = await this.orm.call("gt.cw.dashboard", "get_stock_register", [this.state.data.filters, offset, 100]);
-            this.state.page = page;
-            this.state.offset = offset;
+            if (this.alive && generation === this.generation) {
+                this.state.page = page;
+                this.state.offset = offset;
+            }
         } catch (error) { this.notification.add(error.data?.message || error.message, { type: "danger" }); }
     }
     async exportCsv() {

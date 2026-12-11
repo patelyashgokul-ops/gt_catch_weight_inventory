@@ -151,6 +151,14 @@ class Dashboard(models.AbstractModel):
         self._relation_access(balances, IDENTITY)
         stock = {tuple(d.id for d in row[:5]): (row[5], row[6]) for row in groups}
         weights = {tuple(b[name].id for name in IDENTITY): b for b in balances}
+        evidence = self.env['gt.cw.reconciliation.line'].search(domain, order='id desc', limit=MAX_ROWS + 1)
+        if len(evidence) > MAX_ROWS:
+            # No silent truncation of audit evidence that could hide discrepancies.
+            raise ValidationError(_('Reconciliation evidence exceeds 10,000 rows. Narrow the filters.'))
+        latest = {}
+        for line in evidence:
+            key = tuple(line[name].id for name in IDENTITY)
+            latest.setdefault(key, line)
         config_by_product = {c.product_id.id: c for c in configs}
         rows = []
         for key in sorted(stock.keys() | weights.keys()):
@@ -171,6 +179,9 @@ class Dashboard(models.AbstractModel):
                 status = 'invalid_pieces'
             elif (not qty and kg) or (qty and not kg):
                 status = 'inconsistent_balance'
+            observation = latest.get(key)
+            if observation and observation.reconciliation_id.state != 'resolved' and observation.system_status != 'balanced':
+                status = observation.system_status
             rows.append(dict(company_id=key[0], product_id=key[1], location_id=key[2], lot_id=key[3],
                 package_id=key[4], warehouse_id=warehouse.id, product=product.display_name,
                 category=product.categ_id.display_name, location=location.display_name,
@@ -181,6 +192,8 @@ class Dashboard(models.AbstractModel):
                 average_kg=kg / qty if qty and kg is not None else None, expected_kg=expected,
                 difference_kg=kg-expected if kg is not None else None, status=status,
                 balance_id=balance.id if balance else False,
+                last_physical_count=fields.Datetime.to_string(observation.counted_at) if observation else False,
+                reconciliation_status=observation.physical_status if observation else 'not_physically_verified',
                 last_movement=fields.Datetime.to_string(balance.last_movement_date) if balance else False))
         category_products = products
         if f.get('category_id'):
