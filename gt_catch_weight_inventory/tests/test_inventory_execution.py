@@ -37,7 +37,7 @@ class TestInventoryExecution(CatchWeightCase):
             'company_id': self.company.id, 'config_id': self.config.id,
             'assigned_user_id': self.manager.id, 'reason': 'Opening independently measured inventory'})
         opening.action_prepare()
-        if qty:
+        if opening.line_ids:
             opening.line_ids.write({'measured_actual_weight': weight})
         opening.action_submit()
         opening.with_user(self.manager).action_approve()

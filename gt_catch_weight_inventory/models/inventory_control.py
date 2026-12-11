@@ -740,6 +740,16 @@ class Reconciliation(models.Model):
             if q.owner_id and q.quantity:
                 unsupported.add(key)
         duplicates = set()
+        if self.product_id.tracking == 'serial':
+            serial_keys = {}
+            for key, pieces in stock.items():
+                if pieces:
+                    serial_keys.setdefault(key[1], []).append(key)
+                    if pieces != 1:
+                        unsupported.add(key)
+            for keys in serial_keys.values():
+                if len(keys) > 1:
+                    unsupported.update(keys)
         for b in balances:
             key = (b.location_id.id, b.lot_id.id or False, b.package_id.id or False)
             if key in by_key:

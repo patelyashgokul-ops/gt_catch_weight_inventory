@@ -18,7 +18,7 @@ class MetadataFence(models.AbstractModel):
             return []
         quants = self.env['stock.quant'].sudo().search([(field, 'in', records.ids)])
         balances = self.env['gt.cw.balance'].sudo().search([(field, 'in', records.ids)])
-        identities = sorted({(r.company_id.id, r.product_id.id) for r in quants | quants.browse()
+        identities = sorted({(r.company_id.id, r.product_id.id) for r in quants
                              if r.company_id} | {(r.company_id.id, r.product_id.id) for r in balances})
         self.env['gt.cw.stock.revision']._acquire(identities)
         return identities
