@@ -102,7 +102,9 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
             return exception
 
         if case == 'two_activations':
-            tasks = [('gt.cw.opening', opening.id), ('gt.cw.opening', opening.id)]
+            second_manager = actor(local, 'p4_second_manager_' + suffix, 'manager')
+            tasks = [('gt.cw.opening', opening.id, manager.id),
+                     ('gt.cw.opening', opening.id, second_manager.id)]
         elif case in ('activation_receipt', 'activation_delivery'):
             source, dest = (supplier, location) if case == 'activation_receipt' else (location, customer)
             move, line = operation(local, product, 10, None, source, dest)
@@ -152,7 +154,9 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
                 if attempt == 0:
                     barrier.wait(25)
                 try:
-                    model, identifier = task
+                    model, identifier = task[:2]
+                    posting_user = task[2] if len(task) > 2 else manager_id
+                    execution_user = local.uid if model == 'stock.move' else posting_user
                     if model == 'stock.move':
                         local[model].browse(identifier)._action_done()
                     elif model == 'new_configuration':
@@ -167,15 +171,15 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
                         request.with_user(manager_id).action_approve()
                         request.with_user(manager_id).action_post()
                     else:
-                        local[model].browse(identifier).with_user(manager_id).action_post()
+                        local[model].browse(identifier).with_user(posting_user).action_post()
                     cr.commit()
-                    return {'status': 'posted', 'pid': pid, 'retries': retries}
+                    return {'status': 'posted', 'pid': pid, 'retries': retries, 'user_id': execution_user}
                 except (SerializationFailure, DeadlockDetected):
                     cr.rollback()
                     retries += 1
                 except (ValidationError, AccessError, UserError) as exc:
                     cr.rollback()
-                    return {'status': 'rejected', 'pid': pid, 'retries': retries, 'reason': str(exc)}
+                    return {'status': 'rejected', 'pid': pid, 'retries': retries, 'user_id': execution_user, 'reason': str(exc)}
         raise AssertionError('Full-transaction retry budget exhausted')
 
     observed, started = False, time.perf_counter()
@@ -207,6 +211,9 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
         assert len(events.mapped('event_key')) == len(set(events.mapped('event_key')))
         if case == 'two_corrections':
             assert pieces == 100 and weight in (990, 995)
+            assert sum(o['status'] == 'posted' for o in outcomes) == 1
+        if case == 'two_activations':
+            assert len({o['user_id'] for o in outcomes}) == 2, 'Activation race must use two distinct actual managers'
             assert sum(o['status'] == 'posted' for o in outcomes) == 1
         if case == 'approval_consumption':
             assert pieces == 20 and weight == 215 and len(events) == 1
