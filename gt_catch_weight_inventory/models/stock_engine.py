@@ -584,7 +584,13 @@ class StockMoveLine(models.Model):
         if batch and not batch['posted'] and not _LOT_ASSIGNMENT.get():
             batch['expected'] = self.env['gt.cw.engine']._post(batch['lines'], batch['configs'])
             batch['posted'] = True
-        return super()._synchronize_quant(quantity, location, action=action, in_date=in_date, **quants_value)
+        # Supplier/customer locations can be company-neutral. Their quant fences
+        # must use the actual movement company, not whichever company happens to
+        # be first in a multi-company user's current session. Otherwise ordinary
+        # stock in B can invalidate an independently approved request in A.
+        line = self.with_company(self.company_id)
+        return super(StockMoveLine, line)._synchronize_quant(
+            quantity, location, action=action, in_date=in_date, **quants_value)
 
     def unlink(self):
         if self.filtered('cw_ledger_id'):
