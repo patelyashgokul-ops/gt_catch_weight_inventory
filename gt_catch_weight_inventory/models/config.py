@@ -107,6 +107,15 @@ class CatchWeightConfig(models.Model):
     def action_request_pending(self):
         return self.write({'state': 'pending'})
 
+    def action_prepare_opening(self):
+        self.ensure_one()
+        self._authorize(self.company_id.ids)
+        if self.state != 'pending':
+            raise ValidationError(_('Request pending activation before preparing opening stock.'))
+        return {'type': 'ir.actions.act_window', 'name': _('Opening Balance'),
+                'res_model': 'gt.cw.opening', 'view_mode': 'form',
+                'context': {'default_config_id': self.id, 'default_company_id': self.company_id.id}}
+
     def action_reset_draft(self):
         return self.write({'state': 'draft'})
 

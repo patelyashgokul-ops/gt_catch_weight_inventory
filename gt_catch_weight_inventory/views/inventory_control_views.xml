@@ -24,10 +24,11 @@
           <button name="action_reject" type="object" string="Reject" invisible="state != 'submitted'" groups="gt_catch_weight_inventory.group_cw_manager"/>
           <button name="action_check_snapshot" type="object" string="Check Snapshot" invisible="state not in ['submitted', 'approved']" groups="gt_catch_weight_inventory.group_cw_operator"/>
           <button name="action_cancel" type="object" string="Cancel" invisible="state in ['posted', 'cancelled', 'consumed']" groups="gt_catch_weight_inventory.group_cw_operator"/>
+          <button name="action_post" type="object" string="Post and Activate" invisible="state != 'approved'" groups="gt_catch_weight_inventory.group_cw_manager"/>
           <field name="state" widget="statusbar" readonly="1"/>
         </header>
         <sheet>
-          <div class="alert alert-info" role="alert">Posting is disabled until Phase 4 integration and concurrency acceptance are verified. Enter independently measured absolute totals; nominal weight is never actual weight.</div>
+          <div class="alert alert-info" role="alert">Enter independently measured absolute totals. Nominal weight is never actual weight. Independent approval and posting are separate actions.</div>
           <group>
             <field name="name"/>
             <field name="company_id" readonly="state != 'draft'"/>
@@ -77,7 +78,7 @@
         <field name="config_id"/>
         <field name="product_id"/>
         <filter name="by_company" string="Company" context="{'group_by': 'company_id'}"/>
-        <filter name="pending" string="Pending Approval" domain="[('state', '=', 'submitted')]"/>
+        <filter name="pending" string="Pending Approval" domain="[('state', 'in', ['submitted', 'under_review'])]"/>
         <filter name="posted" string="Posted" domain="[('state', '=', 'posted')]"/>
       </search>
     </field>
@@ -112,10 +113,12 @@
           <button name="action_reject" type="object" string="Reject" invisible="state != 'submitted'" groups="gt_catch_weight_inventory.group_cw_manager"/>
           <button name="action_check_snapshot" type="object" string="Check Snapshot" invisible="state not in ['submitted', 'approved']" groups="gt_catch_weight_inventory.group_cw_operator"/>
           <button name="action_cancel" type="object" string="Cancel" invisible="state in ['posted', 'cancelled', 'consumed']" groups="gt_catch_weight_inventory.group_cw_operator"/>
+          <button name="action_post" type="object" string="Post Correction" invisible="state != 'approved'" groups="gt_catch_weight_inventory.group_cw_manager"/>
+          <button name="action_compensate" type="object" string="Request Compensation" invisible="state != 'posted' or adjustment_type != 'weight'" groups="gt_catch_weight_inventory.group_cw_operator"/>
           <field name="state" widget="statusbar" readonly="1"/>
         </header>
         <sheet>
-          <div class="alert alert-info" role="alert">Posting is disabled until Phase 4 integration and concurrency acceptance are verified. Enter independently measured absolute totals; nominal weight is never actual weight.</div>
+          <div class="alert alert-info" role="alert">Enter independently measured absolute totals. Nominal weight is never actual weight. Independent approval and posting are separate actions.</div>
           <group>
             <field name="name"/>
             <field name="company_id" readonly="state != 'draft'"/>
@@ -134,6 +137,13 @@
             <field name="snapshot_identifier"/>
             <field name="adjustment_type" readonly="state != 'draft'"/>
             <field name="reversal_of_id" readonly="state != 'draft'"/>
+            <field name="reconciliation_id"/>
+          </group>
+          <group string="Add a New Physical Stock Identity" invisible="state != 'draft' or adjustment_type != 'dual'">
+            <field name="new_location_id"/>
+            <field name="new_lot_id"/>
+            <field name="new_package_id"/>
+            <button name="action_add_selected_identity" type="object" string="Add Count Identity" groups="gt_catch_weight_inventory.group_cw_operator"/>
           </group>
           <field name="line_ids" readonly="state != 'draft'">
             <list create="0" delete="0" editable="bottom">
@@ -167,7 +177,7 @@
         <field name="config_id"/>
         <field name="product_id"/>
         <filter name="by_company" string="Company" context="{'group_by': 'company_id'}"/>
-        <filter name="pending" string="Pending Approval" domain="[('state', '=', 'submitted')]"/>
+        <filter name="pending" string="Pending Approval" domain="[('state', 'in', ['submitted', 'under_review'])]"/>
         <filter name="posted" string="Posted" domain="[('state', '=', 'posted')]"/>
       </search>
     </field>
@@ -197,6 +207,9 @@
       <form delete="0">
         <header>
           <button name="action_check" type="object" string="Check System Integrity" invisible="checked_at" groups="gt_catch_weight_inventory.group_cw_supervisor"/>
+          <button name="action_create_adjustment" type="object" string="Prepare Physical Correction" invisible="state != 'investigated'" groups="gt_catch_weight_inventory.group_cw_supervisor"/>
+          <button name="action_resolve" type="object" string="Resolve Matching Count" invisible="state != 'investigated'" groups="gt_catch_weight_inventory.group_cw_supervisor"/>
+          <field name="state" widget="statusbar" readonly="1"/>
         </header>
         <sheet>
           <div class="alert alert-info" role="alert">System agreement does not verify physical inventory. Physical Count Pending means no physical verification has been completed.</div>
@@ -214,6 +227,8 @@
             <field name="checked_by_id"/>
             <field name="snapshot_identifier"/>
             <field name="notes"/>
+            <field name="resolved_by_id"/>
+            <field name="resolved_at"/>
           </group>
           <field name="line_ids" readonly="0">
             <list create="0" delete="0" editable="bottom">
@@ -224,6 +239,8 @@
               <field name="balance_weight_kg" readonly="1"/>
               <field name="ledger_piece_quantity" readonly="1"/>
               <field name="ledger_weight_kg" readonly="1"/>
+              <field name="last_movement_date" readonly="1"/>
+              <field name="last_reconciliation_date" readonly="1"/>
               <field name="system_status" readonly="1"/>
               <field name="physical_status" readonly="1"/>
               <field name="counted_piece_quantity" readonly="0"/>
@@ -235,6 +252,21 @@
               <field name="counted_by_id" readonly="1"/>
               <field name="counted_at" readonly="1"/>
               <button name="action_record_physical" type="object" string="Record Physical Count" invisible="counted_at" groups="gt_catch_weight_inventory.group_cw_supervisor"/>
+            </list>
+          </field>
+          <field name="adjustment_ids" readonly="1">
+            <list create="0" edit="0" delete="0">
+              <field name="name"/>
+              <field name="state"/>
+              <field name="posted_at"/>
+            </list>
+          </field>
+          <field name="exception_ids" readonly="1">
+            <list create="0" edit="0" delete="0">
+              <field name="name"/>
+              <field name="classification"/>
+              <field name="severity"/>
+              <field name="state"/>
             </list>
           </field>
         </sheet>
@@ -278,32 +310,35 @@
     <field name="arch" type="xml">
       <form delete="0">
         <header>
-          <button name="action_submit" type="object" string="Submit for Review" invisible="state != 'draft'" groups="gt_catch_weight_inventory.group_cw_operator"/>
-          <button name="action_approve" type="object" string="Approve" invisible="state != 'submitted'" groups="gt_catch_weight_inventory.group_cw_manager"/>
-          <button name="action_reject" type="object" string="Reject" invisible="state != 'submitted'" groups="gt_catch_weight_inventory.group_cw_manager"/>
-          <button name="action_check_snapshot" type="object" string="Check Snapshot" invisible="state not in ['submitted', 'approved']" groups="gt_catch_weight_inventory.group_cw_operator"/>
+          <button name="action_submit" type="object" string="Submit for Review" invisible="state != 'detected' or classification != 'business'" groups="gt_catch_weight_inventory.group_cw_operator"/>
+          <button name="action_approve" type="object" string="Approve" invisible="state not in ['submitted', 'under_review'] or classification != 'business'" groups="gt_catch_weight_inventory.group_cw_manager"/>
+          <button name="action_reject" type="object" string="Reject" invisible="state not in ['submitted', 'under_review'] or classification != 'business'" groups="gt_catch_weight_inventory.group_cw_manager"/>
+          <button name="action_check_snapshot" type="object" string="Check Snapshot" invisible="state not in ['submitted', 'under_review', 'approved']" groups="gt_catch_weight_inventory.group_cw_operator"/>
           <button name="action_cancel" type="object" string="Cancel" invisible="state in ['posted', 'cancelled', 'consumed']" groups="gt_catch_weight_inventory.group_cw_operator"/>
+          <button name="action_review" type="object" string="Start Review" invisible="state not in ['detected', 'submitted']" groups="gt_catch_weight_inventory.group_cw_manager"/>
           <field name="state" widget="statusbar" readonly="1"/>
         </header>
         <sheet>
-          <div class="alert alert-info" role="alert">Posting is disabled until Phase 4 integration and concurrency acceptance are verified. Enter independently measured absolute totals; nominal weight is never actual weight.</div>
+          <div class="alert alert-info" role="alert">Enter independently measured absolute totals. Nominal weight is never actual weight. Independent approval and posting are separate actions.</div>
           <group>
             <field name="name"/>
-            <field name="company_id" readonly="state != 'draft'"/>
-            <field name="config_id" readonly="state != 'draft'"/>
+            <field name="company_id" readonly="state != 'detected'"/>
+            <field name="config_id" readonly="state != 'detected'"/>
             <field name="product_id"/>
-            <field name="assigned_user_id" readonly="state != 'draft'"/>
-            <field name="reason" readonly="state != 'draft'"/>
-            <field name="notes" readonly="state != 'draft'"/>
+            <field name="assigned_user_id" readonly="state != 'detected'"/>
+            <field name="reason" readonly="state != 'detected'"/>
+            <field name="notes" readonly="state != 'detected'"/>
             <field name="rejection_reason"/>
-            <field name="measurement_date" readonly="state != 'draft'"/>
+            <field name="measurement_date" readonly="state != 'detected'"/>
             <field name="requested_by_id"/>
             <field name="approved_by_id"/>
             <field name="approved_at"/>
             <field name="posted_by_id"/>
             <field name="posted_at"/>
             <field name="snapshot_identifier"/>
-            <field name="move_line_id" readonly="state != 'draft'"/>
+            <field name="classification"/>
+            <field name="severity"/>
+            <field name="move_line_id" readonly="state != 'detected'"/>
             <field name="picking_id"/>
             <field name="move_id"/>
             <field name="exception_types"/>
@@ -314,6 +349,7 @@
             <field name="variance_kg"/>
             <field name="consumed_at"/>
             <field name="consumed_ledger_id"/>
+            <field name="reconciliation_id"/>
             <field name="snapshot_payload"/>
           </group>
           <div class="alert alert-info" role="alert">Pooled line-average tolerance does not establish individual piece compliance. Approval applies only to this exact recorded measurement and identity.</div>
@@ -331,8 +367,10 @@
         <field name="config_id"/>
         <field name="product_id"/>
         <filter name="by_company" string="Company" context="{'group_by': 'company_id'}"/>
-        <filter name="pending" string="Pending Approval" domain="[('state', '=', 'submitted')]"/>
-        <filter name="posted" string="Posted" domain="[('state', '=', 'posted')]"/>
+        <filter name="pending" string="Pending Approval" domain="[('state', 'in', ['submitted', 'under_review'])]"/>
+        <filter name="posted" string="Consumed" domain="[('state', '=', 'consumed')]"/>
+        <filter name="critical" string="Integrity Failures" domain="[('severity', '=', 'critical')]"/>
+        <filter name="warning" string="Business Review" domain="[('severity', '=', 'warning')]"/>
       </search>
     </field>
   </record>

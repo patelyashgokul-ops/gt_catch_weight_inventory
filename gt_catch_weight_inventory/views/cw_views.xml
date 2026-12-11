@@ -5,9 +5,10 @@
 <field name="model">gt.cw.config</field><field name="arch" type="xml"><form><header>
 <button name="action_request_pending" type="object" string="Mark Pending Activation" invisible="state != 'draft'" groups="gt_catch_weight_inventory.group_cw_manager"/>
 <button name="action_reset_draft" type="object" string="Reset to Draft" invisible="state != 'pending'" groups="gt_catch_weight_inventory.group_cw_manager"/>
+<button name="action_prepare_opening" type="object" string="Prepare Measured Opening" invisible="state != 'pending'" groups="gt_catch_weight_inventory.group_cw_manager"/>
 <field name="state" widget="statusbar" readonly="1" statusbar_visible="draft,pending,archived"/></header><sheet>
 <div class="alert alert-info" role="alert">Pending Activation does not enable tracking.
-Phase 4 inventory controls are under verification. Public activation and adjustment posting remain disabled.
+Activation requires independently measured opening stock, an independent manager approval, and separate posting.
 Prepare opening measurements and independent review in Opening Balances.</div>
 <group><group><field name="active" invisible="1"/><field name="company_id"/><field name="product_id"/>
 <field name="display_weight_uom_id" domain="[('id', 'in', [%(uom.product_uom_kgm)d, %(uom.product_uom_lb)d])]" context="{'active_test': False}"/>
