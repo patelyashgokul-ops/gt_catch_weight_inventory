@@ -324,7 +324,8 @@ class Dashboard(models.AbstractModel):
                     {'id': identifier, 'label': label, 'pieces': 0, 'weight_kg': 0})
                 bucket['pieces'] += row['pieces']
                 bucket['weight_kg'] += row['weight_kg'] or 0
-        factor = 1 if f.get('unit', 'kg') == 'kg' else 1 / 0.45359237
+        factor = self.env['gt.cw.weight']._from_kg(1, self.env.ref(
+            'uom.product_uom_lb' if f.get('unit', 'kg') == 'lb' else 'uom.product_uom_kgm'))
         return dict(filters=f, current_label=_('Current stock — not historical inventory'), unit=f.get('unit', 'kg').upper(),
             factor=factor, active_products=len(configs), pieces=sum(r['pieces'] for r in rows),
             known_weight_kg=sum(r['weight_kg'] or 0 for r in rows),
