@@ -268,11 +268,17 @@ class TestReporting(CatchWeightCase, HttpCase):
         rule = self.env['ir.access'].create({'name': 'P5 deny product',
             'model_id': self.env['ir.model']._get_id('product.product'), 'operation': 'r',
             'domain': "[('id', '!=', %s)]" % self.product.id})
-        with self.assertRaises(AccessError):
-            report.get_dashboard()
+        hidden = report.get_dashboard()
+        self.assertEqual(hidden['pieces'], 0)
+        self.assertEqual(hidden['known_weight_kg'], 0)
+        self.assertEqual(hidden['active_products'], 0)
         native_total = self.env['gt.cw.ledger'].with_user(self.auditor)._read_group(
             [('company_id', '=', self.company.id)], [], ['report_net_kg:sum'])[0][0]
         self.assertEqual(native_total, 0, 'Native report aggregates must not expose a restricted product through its ledger')
+        self.assertFalse(self.env['gt.cw.balance'].with_user(self.auditor).search([
+            ('company_id', '=', self.company.id)]))
+        self.assertFalse(self.env['gt.cw.opening'].with_user(self.auditor).search([
+            ('company_id', '=', self.company.id)]))
         rule.unlink()
 
     def test_p5_lot_serial_package_register_identities(self):

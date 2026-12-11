@@ -170,7 +170,8 @@ class Dashboard(models.AbstractModel):
         self._relation_access(balances, IDENTITY)
         stock = {tuple(d.id for d in row[:5]): (row[5], row[6]) for row in groups}
         weights = {tuple(b[name].id for name in IDENTITY): b for b in balances}
-        evidence = self.env['gt.cw.reconciliation.line'].search(domain, order='id desc', limit=MAX_ROWS + 1)
+        evidence = self.env['gt.cw.reconciliation.line'].search(
+            domain + [('reconciliation_id', 'access', 'read')], order='id desc', limit=MAX_ROWS + 1)
         if len(evidence) > MAX_ROWS:
             # No silent truncation of audit evidence that could hide discrepancies.
             raise ValidationError(_('Reconciliation evidence exceeds 10,000 rows. Narrow the filters.'))
