@@ -319,6 +319,7 @@
           <button name="action_check_snapshot" type="object" string="Check Snapshot" invisible="state not in ['submitted', 'under_review', 'approved']" groups="gt_catch_weight_inventory.group_cw_operator"/>
           <button name="action_cancel" type="object" string="Cancel" invisible="state in ['posted', 'cancelled', 'consumed']" groups="gt_catch_weight_inventory.group_cw_operator"/>
           <button name="action_review" type="object" string="Start Review" invisible="state not in ['detected', 'submitted']" groups="gt_catch_weight_inventory.group_cw_manager"/>
+          <button name="action_detect" type="object" string="Detect Discrepancy" invisible="state != 'detected' or classification != 'business'" groups="gt_catch_weight_inventory.group_cw_operator"/>
           <field name="state" widget="statusbar" readonly="1"/>
         </header>
         <sheet>
@@ -354,6 +355,20 @@
             <field name="consumed_ledger_id"/>
             <field name="reconciliation_id"/>
             <field name="snapshot_payload"/>
+            <field name="executed_piece_quantity"/>
+            <field name="actual_average_weight_kg"/>
+            <field name="variance_percent"/>
+            <field name="source_location_id"/>
+            <field name="destination_location_id"/>
+            <field name="lot_id"/>
+            <field name="source_package_id"/>
+            <field name="destination_package_id"/>
+            <field name="original_ledger_id"/>
+            <field name="original_weight_kg"/>
+            <field name="proposed_cumulative_returned_pieces"/>
+            <field name="proposed_cumulative_returned_weight_kg"/>
+            <field name="remaining_returnable_pieces"/>
+            <field name="return_weight_difference_kg"/>
           </group>
           <div class="alert alert-info" role="alert">Pooled line-average tolerance does not establish individual piece compliance. Approval applies only to this exact recorded measurement and identity.</div>
         </sheet>

@@ -34,6 +34,20 @@ class WeightException(models.Model):
     minimum_weight_kg = fields.Float(readonly=True, digits=(24, 9))
     maximum_weight_kg = fields.Float(readonly=True, digits=(24, 9))
     variance_kg = fields.Float(readonly=True, digits=(24, 9))
+    variance_percent = fields.Float('Variance (%)', readonly=True, digits=(24, 9))
+    executed_piece_quantity = fields.Float(readonly=True, digits=(24, 9))
+    actual_average_weight_kg = fields.Float('Line Average KG per Piece', readonly=True, digits=(24, 9))
+    source_location_id = fields.Many2one('stock.location', readonly=True, check_company=True)
+    destination_location_id = fields.Many2one('stock.location', readonly=True, check_company=True)
+    lot_id = fields.Many2one('stock.lot', readonly=True, check_company=True)
+    source_package_id = fields.Many2one('stock.package', readonly=True, check_company=True)
+    destination_package_id = fields.Many2one('stock.package', readonly=True, check_company=True)
+    original_ledger_id = fields.Many2one('gt.cw.ledger', readonly=True, check_company=True, ondelete='restrict')
+    original_weight_kg = fields.Float('Original Allocated Event KG', readonly=True, digits=(24, 9))
+    proposed_cumulative_returned_pieces = fields.Float(readonly=True, digits=(24, 9))
+    proposed_cumulative_returned_weight_kg = fields.Float(readonly=True, digits=(24, 9))
+    remaining_returnable_pieces = fields.Float(readonly=True, digits=(24, 9))
+    return_weight_difference_kg = fields.Float('Cumulative Actual Returned minus Original KG', readonly=True, digits=(24, 9))
     exception_types = fields.Char(readonly=True)
     approval_reason = fields.Text('Exception Business Reason', related='reason')
     snapshot_payload = fields.Text(readonly=True)
@@ -51,6 +65,15 @@ class WeightException(models.Model):
 
     def _review_states(self):
         return ('submitted', 'under_review')
+
+    @atomic
+    def action_detect(self):
+        self._authorize()
+        self._lock()
+        if self.state != 'detected':
+            raise ValidationError(_('Only an unsubmitted detected request may refresh its discrepancy preview.'))
+        self._validate_lines()
+        return True
 
     def _invalidate_lines(self, lines):
         for request in self.sudo().search([('move_line_id', 'in', lines.ids),
@@ -79,7 +102,9 @@ class WeightException(models.Model):
         return digest([line._cw_fingerprint(), cfg.id, str(cfg.write_date), cfg.nominal_weight_per_piece,
             cfg.minimum_weight_per_piece, cfg.maximum_weight_per_piece, cfg.tolerance_enabled, cfg.tolerance_policy,
             self.env['gt.cw.stock.revision']._version(self.company_id, self.product_id),
-            self.reason, self.assigned_user_id.id, self.requested_by_id.id, self._evidence_signature()])
+            self.reason, self.assigned_user_id.id, self.requested_by_id.id, self._evidence_signature(),
+            line.move_id.origin_returned_move_id.id,
+            sorted(line.move_id.origin_returned_move_id.move_line_ids.cw_ledger_id.ids)])
 
     def _validate_lines(self):
         if self.classification != 'business':
@@ -107,17 +132,32 @@ class WeightException(models.Model):
         if not detected:
             raise ValidationError(_('No reviewable weight discrepancy was detected for this exact measurement.'))
         qty, cfg = line.quantity_product_uom, self.config_id
+        original = self.env['gt.cw.ledger'].browse(values.get('original_ledger_id'))
+        cumulative_pieces = values.get('cumulative_returned_pieces', 0)
+        cumulative_weight = values.get('cumulative_returned_weight_kg', 0)
         self._set({'exception_types': ', '.join(sorted(detected)), 'actual_weight_kg': line.cw_actual_weight_kg,
+            'executed_piece_quantity': qty, 'actual_average_weight_kg': line.cw_actual_weight_kg / qty,
+            'source_location_id': line.location_id.id, 'destination_location_id': line.location_dest_id.id,
+            'lot_id': line.lot_id.id, 'source_package_id': line.package_id.id,
+            'destination_package_id': line.result_package_id.id,
+            'original_ledger_id': original.id, 'original_weight_kg': original.weight_kg if original else 0,
+            'proposed_cumulative_returned_pieces': cumulative_pieces,
+            'proposed_cumulative_returned_weight_kg': cumulative_weight,
+            'remaining_returnable_pieces': max(0, original.piece_quantity - cumulative_pieces) if original else 0,
+            'return_weight_difference_kg': float(canonical(cumulative_weight - original.weight_kg)) if original else 0,
             'expected_weight_kg': float(canonical(qty * cfg.nominal_weight_per_piece)),
             'minimum_weight_kg': float(canonical(qty * cfg.minimum_weight_per_piece)),
             'maximum_weight_kg': float(canonical(qty * cfg.maximum_weight_per_piece)),
             'variance_kg': float(canonical(line.cw_actual_weight_kg - qty * cfg.nominal_weight_per_piece)),
+            'variance_percent': (line.cw_actual_weight_kg - qty * cfg.nominal_weight_per_piece) / (qty * cfg.nominal_weight_per_piece) * 100,
             'snapshot_payload': json.dumps({'fingerprint': line._cw_fingerprint(), 'company': self.company_id.id,
                 'product': self.product_id.id, 'pieces': qty, 'actual_kg': line.cw_actual_weight_kg,
                 'original_measurement': line.cw_actual_weight, 'unit': line.cw_weight_uom_id.id,
                 'source': line.location_id.id, 'destination': line.location_dest_id.id,
                 'lot': line.lot_id.id, 'package': line.package_id.id, 'result_package': line.result_package_id.id,
-                'original_event': line.cw_original_ledger_id.id, 'reason': self.reason,
+                'original_event': original.id, 'original_weight_kg': original.weight_kg if original else 0,
+                'proposed_cumulative_returned_pieces': cumulative_pieces,
+                'proposed_cumulative_returned_weight_kg': cumulative_weight, 'reason': self.reason,
                 'requester': self.requested_by_id.id, 'reviewer': self.assigned_user_id.id}, sort_keys=True)})
 
     def _require(self, line, config, kind):
