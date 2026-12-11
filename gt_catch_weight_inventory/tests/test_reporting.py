@@ -280,6 +280,20 @@ class TestReporting(CatchWeightCase, HttpCase):
         self.assertFalse(self.env['gt.cw.opening'].with_user(self.auditor).search([
             ('company_id', '=', self.company.id)]))
         rule.unlink()
+        # Header totals and native aggregates must also honor a denied child
+        # location, even though the product and parent document remain readable.
+        location_rule = self.env['ir.access'].create({'name': 'P5 deny location',
+            'model_id': self.env['ir.model']._get_id('stock.location'), 'operation': 'r',
+            'domain': "[('id', '!=', %s)]" % self.location.id})
+        ledger = self.env['gt.cw.ledger'].with_user(self.auditor)
+        self.assertEqual(ledger._read_group([('company_id', '=', self.company.id)],
+            [], ['report_net_kg:sum'])[0][0], 0)
+        self.assertFalse(self.env['gt.cw.opening'].with_user(self.auditor).search([
+            ('company_id', '=', self.company.id)]))
+        self.assertFalse(self.env['gt.cw.balance'].with_user(self.auditor).search([
+            ('company_id', '=', self.company.id)]))
+        self.assertEqual(report.get_dashboard()['known_weight_kg'], 0)
+        location_rule.unlink()
 
     def test_p5_lot_serial_package_register_identities(self):
         for product, quantities, weights in [(self.lot_product, [10, 10], [99, 98]),

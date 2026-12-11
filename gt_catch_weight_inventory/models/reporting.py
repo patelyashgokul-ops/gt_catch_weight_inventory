@@ -161,6 +161,9 @@ class Dashboard(models.AbstractModel):
         products.check_access('read')
         products.categ_id.check_access('read')
         domain = self._base(f) + [('product_id', 'in', products.ids), ('location_id', 'in', self._locations(f).ids)]
+        # Standard quant access does not implicitly enforce lot/package rules.
+        for field in ('lot_id', 'package_id'):
+            domain += ['|', (field, '=', False), (field, 'access', 'read')]
         groups = self.env['stock.quant']._read_group(domain + [('owner_id', '=', False)], IDENTITY,
                                                      ['quantity:sum', 'reserved_quantity:sum'])
         balances = self.env['gt.cw.balance'].search(domain, limit=MAX_ROWS + 1)
