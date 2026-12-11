@@ -12,6 +12,10 @@ from .foundation import ProtectedWeightRecord
 from .stock_engine import canonical
 from .weight import number
 
+# Deliberate release gate. Remove only after all mandatory integration and
+# independent-transaction acceptance evidence has been recorded.
+PHASE4_POSTING_VERIFIED = False
+
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
@@ -307,8 +311,6 @@ class Opening(models.Model):
 
     def action_post(self):
         self._authorize(manager=True)
-        # Activation remains deliberately closed until the complete Phase 4
-        # stock/approval/adjustment/concurrency acceptance suite is verified.
         raise ValidationError(_('Production activation remains disabled: Phase 4 integration and concurrency acceptance are not yet verified.'))
 
 
@@ -538,8 +540,7 @@ class Reconciliation(models.Model):
                 'balance_weight_kg': weight, 'ledger_piece_quantity': hp, 'ledger_weight_kg': float(hw),
                 'system_status': status})
         super(Reconciliation, self).write({'checked_at': fields.Datetime.now(), 'checked_by_id': self.env.uid,
-            'snapshot_identifier': digest([stock, by_key, history] if False else
-                                         [str(stock), str(by_key), str(history)])})
+            'snapshot_identifier': digest([str(stock), str(by_key), str(history)])})
         return True
 
     @api.model_create_multi
