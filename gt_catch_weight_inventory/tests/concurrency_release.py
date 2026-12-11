@@ -267,6 +267,15 @@ for case in ('activation_receipt', 'activation_delivery', 'activation_context_qu
             history = local['gt.cw.inventory']._history(cfg)
             assert pieces == sum(p for p, w in history.values()), (case, pieces, history)
             assert abs(weight - float(sum(w for p, w in history.values()))) < 1e-9
+            stock = local['gt.cw.inventory']._discover(cfg)
+            by_key = {(b.location_id.id, b.lot_id.id or False, b.package_id.id or False): b for b in balances}
+            assert len(by_key) == len(balances), 'Duplicate canonical balance identity'
+            for identity in set(stock) | set(by_key) | set(history):
+                count = stock.get(identity, 0)
+                kg = by_key[identity].weight_kg if identity in by_key else 0
+                hp, hw = history.get(identity, (0, 0))
+                assert count >= 0 and kg >= 0 and bool(count) == bool(kg), (case, identity, count, kg)
+                assert count == hp and abs(kg - float(hw)) < 1e-9, (case, identity, count, kg, hp, hw)
         else:
             assert not balances and not events
         assert observed and sum(o['retries'] for o in outcomes) >= 1, (case, outcomes)
@@ -310,7 +319,7 @@ for case in ('activation_receipt', 'activation_delivery', 'activation_context_qu
         result = {'case': case, 'outcomes': outcomes, 'lock_wait_observed': observed,
             'configuration_state': cfg.state, 'pieces': pieces, 'weight_kg': weight,
             'ledger_rows': len(events), 'elapsed_seconds': round(time.perf_counter() - started, 3),
-            'public_production_path_verified': True}
+            'public_production_path_verified': True, 'identity_reconciliation_verified': cfg.state == 'active'}
         results.append(result)
         print('RELEASE PRODUCTION CONCURRENCY', json.dumps(result), flush=True)
         (Path.cwd() / '.test/release/concurrency_results.json').write_text(json.dumps(results, indent=2))

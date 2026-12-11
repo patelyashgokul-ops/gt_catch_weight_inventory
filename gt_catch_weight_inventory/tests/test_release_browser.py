@@ -60,6 +60,11 @@ class TestReleaseBrowser(CatchWeightCase, HttpCase):
                     }
                 }
                 await pause(1500);
+                for (let i = 0; i < 50; i++) {
+                    const loading = document.querySelector('.o_loading_indicator');
+                    if (!loading || !loading.getClientRects().length) break;
+                    await pause(200);
+                }
                 const field = %s;
                 if (field) {
                     const node = field.startsWith('css:') ? document.querySelector(field.slice(4)) : document.querySelector('[name="' + field + '"]');
