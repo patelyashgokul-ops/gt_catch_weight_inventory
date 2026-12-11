@@ -10,9 +10,61 @@ from odoo.exceptions import AccessError, ValidationError
 from .inventory_control import atomic
 from .foundation import ProtectedWeightRecord
 from .stock_engine import StockMoveLine, _QUANT_SCOPE, canonical, completion_scope
+from .config import CatchWeightConfig
 
 
 _INVENTORY_EXECUTION = ContextVar('cw_inventory_execution', default=None)
+
+
+class ActivationAudit(models.Model):
+    _name = 'gt.cw.activation'
+    _description = 'Immutable Product Activation Event'
+    _check_company_auto = True
+
+    company_id = fields.Many2one('res.company', required=True, ondelete='restrict')
+    product_id = fields.Many2one('product.product', required=True, check_company=True, ondelete='restrict')
+    config_id = fields.Many2one('gt.cw.config', required=True, check_company=True, ondelete='restrict')
+    opening_id = fields.Many2one('gt.cw.opening', required=True, check_company=True, ondelete='restrict')
+    user_id = fields.Many2one('res.users', required=True, ondelete='restrict')
+    approved_by_id = fields.Many2one('res.users', required=True, ondelete='restrict')
+    activated_at = fields.Datetime(required=True, default=fields.Datetime.now)
+    snapshot_identifier = fields.Char(required=True)
+    _one_activation = models.Constraint('UNIQUE(config_id)', 'Configuration has already been activated.')
+    _one_opening = models.Constraint('UNIQUE(opening_id)', 'Opening has already been posted.')
+
+    @models.api.model_create_multi
+    def create(self, vals_list):
+        raise AccessError(_('Activation events can only be created by verified opening posting.'))
+
+    def write(self, vals):
+        raise AccessError(_('Activation events are immutable.'))
+
+    def unlink(self):
+        raise AccessError(_('Activation events are immutable.'))
+
+
+class OpeningExecution(models.Model):
+    _inherit = 'gt.cw.opening'
+
+    @atomic
+    def _post_verified(self):
+        self._authorize(manager=True)
+        self._lock()
+        if self.state != 'approved':
+            raise ValidationError(_('Only an independently approved opening may be posted.'))
+        self._reviewer()
+        self._validate_snapshot()
+        self._validate_lines()
+        if self.config_id._has_history() or self.env['gt.cw.activation'].search_count([('config_id', '=', self.config_id.id)]):
+            raise ValidationError(_('Configuration already has stock history or an activation event.'))
+        for line in self.line_ids.sorted('id'):
+            self.env['gt.cw.inventory.execution']._post_weight(line, 'opening')
+        event = super(ActivationAudit, self.env['gt.cw.activation']).create({
+            'company_id': self.company_id.id, 'product_id': self.product_id.id,
+            'config_id': self.config_id.id, 'opening_id': self.id, 'user_id': self.env.uid,
+            'approved_by_id': self.approved_by_id.id, 'snapshot_identifier': self.snapshot_identifier})
+        super(CatchWeightConfig, self.config_id).write({'state': 'active', 'activation_date': event.activated_at})
+        self._set({'state': 'posted', 'posted_by_id': self.env.uid, 'posted_at': fields.Datetime.now()})
 
 
 class InventoryExecution(models.AbstractModel):
@@ -42,7 +94,7 @@ class InventoryExecution(models.AbstractModel):
             original_measurement=line.measured_actual_weight, original_uom_id=line.weight_uom_id.id,
             measured_by_id=line.measured_by_id.id, measured_at=line.measured_at,
             user_id=self.env.uid, reason=parent.reason, source_reference=parent.name,
-            control_line_id=line.id, signed_piece_delta=line.piece_difference,
+            control_line_id=line.id, signed_piece_delta=line.counted_piece_quantity if kind == 'opening' else line.piece_difference,
             signed_weight_delta_kg=line.weight_difference_kg,
             event_key='control.line:%s:posting:1' % line.id,
             event_fingerprint=parent.snapshot_identifier, balance_id=balance.id,
@@ -56,6 +108,8 @@ class InventoryExecution(models.AbstractModel):
         from .inventory_control import ControlLine
         super(ControlLine, line).write({'ledger_id': ledger.id, 'source_balance_id': balance.id,
                                        'stock_move_id': stock_move.id if stock_move else False})
+        if stock_move:
+            super(StockMoveLine, stock_move.move_line_ids).write({'cw_ledger_id': ledger.id})
         return ledger
 
 
@@ -79,6 +133,19 @@ class AdjustmentQuant(models.Model):
 
 class AdjustmentMoveLine(models.Model):
     _inherit = 'stock.move.line'
+
+    def _cw_verify_posting(self):
+        controlled = self.filtered(lambda l: l.cw_ledger_id.control_line_id)
+        for line in controlled:
+            event = line.cw_ledger_id
+            control = event.control_line_id
+            if (control.stock_move_id != line.move_id or event.move_id != line.move_id
+                    or line.product_id != control.product_id or line.company_id != control.company_id
+                    or line.lot_id != control.lot_id or line.quantity_product_uom != abs(control.piece_difference)
+                    or event.event_key != 'control.line:%s:posting:1' % control.id
+                    or event.event_fingerprint != control._parent().snapshot_identifier):
+                raise ValidationError(_('Completed inventory adjustment differs from its immutable control evidence.'))
+        return super(AdjustmentMoveLine, self - controlled)._cw_verify_posting()
 
     def _action_done(self):
         contract = _INVENTORY_EXECUTION.get()
@@ -105,6 +172,7 @@ class AdjustmentMoveLine(models.Model):
 class AdjustmentExecution(models.Model):
     _inherit = 'gt.cw.adjustment'
 
+    @atomic
     def _post_verified(self):
         """Private, still unreachable through the disabled public posting action."""
         self._authorize(manager=True)

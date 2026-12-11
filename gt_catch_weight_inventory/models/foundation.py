@@ -44,7 +44,8 @@ class ProtectedWeightRecord(models.AbstractModel):
     @api.constrains('company_id', 'product_id', 'lot_id', 'weight_kg')
     def _check_identity(self):
         for record in self:
-            number(record.weight_kg, zero=record._name == 'gt.cw.balance')
+            number(record.weight_kg, zero=record._name == 'gt.cw.balance' or
+                   (record._name == 'gt.cw.ledger' and bool(record.control_line_id)))
             if record.lot_id and record.lot_id.product_id != record.product_id:
                 raise ValidationError(_("Lot must belong to the balance or ledger product."))
             if record.product_id.company_id and record.product_id.company_id != record.company_id:
@@ -150,13 +151,14 @@ class CatchWeightLedger(models.Model):
 
     _transaction_unique = models.Constraint('UNIQUE(transaction_uid)', 'Transaction identifier must be unique.')
     _event_unique = models.Constraint('UNIQUE(event_key)', 'This weight event has already been posted.')
-    _weight_positive = models.Constraint("CHECK(weight_kg > 0 AND weight_kg < 'Infinity'::float8)", 'Ledger weight must be finite and positive.')
+    _weight_positive = models.Constraint("CHECK(weight_kg >= 0 AND (weight_kg > 0 OR control_line_id IS NOT NULL) AND weight_kg < 'Infinity'::float8)", 'Ledger weight must be finite; only exact inventory reconciliations may record zero final weight.')
 
     @api.constrains('piece_quantity', 'original_measurement', 'original_uom_id')
     def _check_measurement(self):
         for record in self:
             self.env['gt.cw.weight']._check_pieces(record.piece_quantity)
-            number(record.original_measurement)
-            canonical = self.env['gt.cw.weight']._to_kg(record.original_measurement, record.original_uom_id)
+            number(record.original_measurement, zero=bool(record.control_line_id))
+            canonical = self.env['gt.cw.weight']._to_kg(record.original_measurement, record.original_uom_id,
+                                                      zero=bool(record.control_line_id))
             if abs(canonical - record.weight_kg) > 0.0000000005:
                 raise ValidationError(_("Canonical KG must match the original measured weight and unit."))
