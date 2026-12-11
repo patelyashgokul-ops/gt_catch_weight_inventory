@@ -58,6 +58,9 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
                 };
                 const values = () => [...document.querySelectorAll('.cw-kpis strong')].map(e => e.textContent.trim());
                 await wait(() => document.querySelectorAll('.cw-kpis strong').length === 6);
+                if (/[\u00c3\u00c2]/.test(document.querySelector('.o_gt_cw_dashboard header span').textContent)) {
+                    throw new Error('Dashboard heading contains corrupted text encoding');
+                }
                 if (values()[0] !== '1' || values()[1] !== '10' || !values()[2].startsWith('99')) {
                     throw new Error('Incorrect actual dashboard values: ' + values());
                 }
@@ -75,6 +78,33 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
                 change('unit', 'lb'); document.querySelector('.o_gt_cw_dashboard form').requestSubmit();
                 await wait(() => values()[2]?.includes('LB'));
                 if (!values()[2].startsWith('218.26')) throw new Error('LB display does not match canonical total: ' + values()[2]);
+                document.querySelector('.o_gt_cw_dashboard header button').click();
+                await wait(() => values()[2]?.includes('KG'));
+                let exportedBlob, exportedName;
+                const originalURL = URL.createObjectURL.bind(URL);
+                const originalClick = HTMLAnchorElement.prototype.click;
+                URL.createObjectURL = blob => { exportedBlob = blob; return originalURL(blob); };
+                HTMLAnchorElement.prototype.click = function () {
+                    if (this.download) { exportedName = this.download; return; }
+                    return originalClick.call(this);
+                };
+                const exportSelect = document.querySelector('select:not([name])');
+                exportSelect.value = 'movements'; exportSelect.dispatchEvent(new Event('change', {bubbles: true}));
+                [...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Export CSV').click();
+                await wait(() => exportedBlob && exportedName);
+                const bytes = new Uint8Array(await exportedBlob.arrayBuffer());
+                if (bytes[0] !== 239 || bytes[1] !== 187 || bytes[2] !== 191) throw new Error('CSV has no UTF-8 BOM');
+                if (exportedName !== 'catch_weight_movements.csv' || !(await exportedBlob.text()).includes('CW Product')) {
+                    throw new Error('CSV UI exported the wrong report');
+                }
+                URL.createObjectURL = originalURL; HTMLAnchorElement.prototype.click = originalClick;
+                // Prevent a filesystem download in this headless test; the real
+                // UI's generated Blob and filename have been checked above.
+                const unit = document.querySelector('[name=unit]');
+                unit.add(new Option('Invalid test unit', 'invalid'));
+                change('unit', 'invalid'); document.querySelector('.o_gt_cw_dashboard form').requestSubmit();
+                await wait(() => document.body.innerText.includes('Report unavailable.'));
+                if (document.querySelector('.cw-kpis')) throw new Error('Failure was shown as successful stock totals');
                 document.querySelector('.o_gt_cw_dashboard header button').click();
                 await wait(() => values()[2]?.includes('KG'));
                 console.log('test successful');
@@ -191,6 +221,23 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
                     throw new Error('Authorized native report did not load: ' + document.body.innerText);
                 })();
             """)
+        grouped = self.env['ir.actions.act_window'].create({'name': 'Isolated grouped movement report',
+            'res_model': 'gt.cw.ledger', 'view_mode': 'list,form',
+            'view_id': self.env.ref('gt_catch_weight_inventory.view_cw_movement_report_list').id,
+            'domain': repr([('company_id', '=', self.company.id), ('product_id', '=', self.product.id)]),
+            'context': "{'group_by': ['product_id']}"})
+        self._headless(grouped.id, """
+            (async () => {
+                for (let i = 0; i < 150; i++) {
+                    const row = document.querySelector('.o_group_header');
+                    if (row && row.textContent.includes('CW Product') && row.textContent.includes('99')) {
+                        console.log('test successful'); return;
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 200));
+                }
+                throw new Error('Grouped ledger does not show the posted net 99 KG: ' + document.body.innerText);
+            })();
+        """)
 
     def test_p5_headless_mobile_dashboard(self):
         self.activate(0, 0)
