@@ -220,6 +220,6 @@ consistent backup for recovery and contact support for investigation.
 
 **Can reports be exported?** Seven fixed-schema CSV exports are Excel-compatible. Delivery slips print as PDF through the server renderer. Native XLSX is excluded.
 
-**How do I request a demo or support?** Use Request Demo or Contact Support below to compose an email to patelyash.gokul@gmail.com. A configured email application is required.
+**How do I request a demo or support?** Email [Golok Technology](mailto:patelyash.gokul@gmail.com) with the subject "Schedule Demo - Catch-Weight Inventory" or "Support - Catch-Weight Inventory". The Apps listing also includes Request Demo and Contact Support links. A configured email application is required.
 
 Support: patelyash.gokul@gmail.com. No support response-time guarantee or live demo credentials are provided.
