@@ -5,6 +5,8 @@ It does not attach to any existing browser or use the interactive desktop.
 """
 from unittest.mock import patch
 
+import psutil
+
 from odoo.tests import tagged
 from odoo.tests.common import ChromeBrowser, HttpCase
 
@@ -32,19 +34,49 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
         user = user or self.auditor
         user.write({'password': user.login})
         original = ChromeBrowser._wait_code_ok
+        completed = False
+        owned_processes = []
 
         def capture(browser, *args, **kwargs):
+            nonlocal completed
             result = original(browser, *args, **kwargs)
+            self.assertFalse(browser._result.cancelled(), 'Browser must signal actual success')
+            self.assertTrue(browser._result.result(timeout=0))
+            self.assertFalse(browser.had_failure)
             future = browser.take_screenshot(prefix='phase5_')
             if future:
-                future.result(timeout=20)
+                self.assertTrue(future.result(timeout=20).get('data'))
+            process = psutil.Process(browser.chrome.pid)
+            owned_processes.extend([process, *process.children(recursive=True)])
+            completed = True
             return result
 
         # Core success screenshots are optional; explicitly retain actual evidence.
-        with patch.object(ChromeBrowser, '_wait_code_ok', capture):
-            action_id = action if isinstance(action, int) else self.env.ref(action).id
-            self.browser_js('/odoo/action-%s' % action_id, code,
-                            login=user.login, timeout=120, watch=False, debug=False)
+        try:
+            with patch.object(ChromeBrowser, '_wait_code_ok', capture):
+                action_id = action if isinstance(action, int) else self.env.ref(action).id
+                self.browser_js('/odoo/action-%s' % action_id, code,
+                                login=user.login, timeout=120, watch=False, debug=False)
+        except psutil.NoSuchProcess:
+            if not completed:
+                raise
+            # Odoo's Windows teardown can inspect a child that exited between
+            # wait_procs and name/status. Only tolerate this AFTER real success
+            # and a nonempty screenshot; never catch application assertions.
+            for process in owned_processes:
+                try:
+                    if process.is_running():
+                        process.terminate()
+                except psutil.NoSuchProcess:
+                    pass
+            unused, alive = psutil.wait_procs(owned_processes, timeout=3)
+            for process in alive:
+                try:
+                    process.kill()
+                except psutil.NoSuchProcess:
+                    pass
+            psutil.wait_procs(alive, timeout=3)
+            self._logger.warning('P5 headless assertions and screenshot passed; tolerated only the Windows exited-child teardown race')
 
     def test_p5_headless_dashboard_filters_and_empty_history(self):
         self.activate(0, 0)
