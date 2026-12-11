@@ -1,6 +1,6 @@
 {
     'name': 'Catch-Weight Inventory',
-    'version': '20.0.5.0.0',
+    'version': '20.0.6.0.0',
     'author': 'Golok Technology',
     'maintainer': 'Golok Technology',
     'support': 'patelyash.gokul@gmail.com',
@@ -8,6 +8,7 @@
     'license': 'OPL-1',
     'price': 199.0,
     'currency': 'USD',
+    'live_test_url': 'mailto:patelyash.gokul@gmail.com?subject=Schedule%20Demo%20-%20Catch-Weight%20Inventory&body=Hello%20Golok%20Technology%2C%0A%0AI%20would%20like%20to%20schedule%20a%20demo%20of%20Catch-Weight%20Inventory.%0A%0APlease%20share%20the%20available%20demo%20arrangements.%0A%0AThank%20you.',
     'summary': 'Measured stock, authorized dashboards, reporting and independent inventory controls',
     'description': '''Catch-weight dashboards, current-stock registers,
 historical variance analysis, secure CSV export and delivery-slip details

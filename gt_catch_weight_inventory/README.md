@@ -1,6 +1,6 @@
 # Catch-Weight Inventory
 
-Golok Technology · Odoo 20 Community · OPL-1 · Support: patelyash.gokul@gmail.com
+Golok Technology  |  Odoo 20 Community  |  OPL-1  |  Support: patelyash.gokul@gmail.com
 
 Standard Odoo remains authoritative for pieces, reservations and valuation.
 Actual weight is independently measured; nominal KG per piece is a comparison,
@@ -18,7 +18,7 @@ company-authorized Manager are the minimum independent approval setup. The assig
 manager cannot approve their own request. Select the correct company in Odoo before
 starting. Access to a menu never substitutes for server permissions.
 
-Under Catch-Weight → Configuration, create a company/product configuration. Use a
+Under Catch-Weight > Configuration, create a company/product configuration. Use a
 stock-managed product with the exact standard Units UoM. Choose KG or LB for product
 display, display rounding and nominal KG per piece. Select the actual measurement's
 Weight Unit explicitly on each operation (the initial input unit is KG); changing
@@ -27,7 +27,7 @@ per piece; choose blocking or independent exception approval. One pound is exact
 0.45359237 KG; internal balances retain nine decimal places. Nominal weight,
 tolerance and identity settings cannot be changed after operational history exists.
 
-Request pending activation. Under Operations → Opening Balances, prepare a request
+Request pending activation. Under Operations > Opening Balances, prepare a request
 with an independent reviewer. Odoo pieces are discovered by exact location, lot and
 package. Independently measure each opening identity, submit, have the assigned
 manager approve, then post. Resolve pending standard counts, unsupported identities
@@ -60,7 +60,7 @@ changing existing standard pieces. Zero-stock activation needs no invented weigh
 
 ## Reconcile and correct
 
-Operations → Stock Reconciliation captures immutable system evidence: standard
+Operations > Stock Reconciliation captures immutable system evidence: standard
 pieces, ledger pieces, stored KG and ledger KG. System integrity and physical
 counting are separate. A supervisor records independently counted pieces and
 measured weight. A count is evidence at its timestamp, not proof of today's stock.
@@ -75,7 +75,7 @@ new independently approved measured request linked to the eligible original;
 posted history is never erased. Enter an actionable reason, prepare, measure,
 submit, obtain independent approval and post. An approval is not automatic posting.
 
-Review → Weight Exceptions opens the original secured workflow. Tolerance and
+Review > Weight Exceptions opens the original secured workflow. Tolerance and
 eligible return discrepancies may be reviewed. Integrity failures cannot be
 overridden. Changed quantities, identities, measurements, configuration or stock
 invalidate affected approval snapshots. Reprepare and remeasure rather than reuse
@@ -99,7 +99,7 @@ subtotals are incomplete when that warning is present. Distribution totals cover
 internal storage/staging identities exactly once, with outside-warehouse locations
 identified separately. Current balance status is not a physical reconciliation.
 
-Reporting → Stock Movements and Weight Variance provide standard Odoo search,
+Reporting > Stock Movements and Weight Variance provide standard Odoo search,
 grouping, pivot and graph views. Total absolute variance retains offsetting positive
 and negative differences. The dashboard's weighted percentage divides total signed
 variance by total expected KG; individual percentages are not added or averaged.
@@ -163,3 +163,63 @@ routes, return chains, scrap reversal and standalone package repacking/nesting
 remain outside scope. No weight reservations, automatic weight-based pricing or
 invoicing, weight-based valuation, automated accounting correction, scale/IoT,
 manufacturing, POS, prediction or automatic discrepancy repair is included.
+
+## Backup, update and removal
+
+Before an update, back up PostgreSQL and the matching Odoo filestore together.
+Test the backup restore and addon update on an isolated copy with the same server
+and dependencies. Keep a copy of the previously installed addon source outside
+the live addons path. Stop stock entry during the maintenance window; update the
+addon with Odoo's normal module update mechanism, restart the server, then compare
+standard pieces, catch-weight balances, ledger totals and pending approvals.
+Migration compatibility is limited to paths explicitly verified in the release
+evidence; a current-version update does not prove an earlier-version migration.
+
+Uninstallation removes custom configuration, measurements, balances, approvals and
+ledger history. Back up before removal and retain the original version and its
+matching database/filestore. Standard pieces remain standard Odoo records; custom
+weights cannot be inferred afterward. Reinstallation starts without historical
+weight reconstruction. Any new activation requires independently measured opening
+balances and fresh independent approval. Never restore individual balance rows or
+edit posted history to repair a discrepancy. Use an independently verified
+consistent backup for recovery and contact support for investigation.
+
+## Customer FAQ
+
+**Does it track pieces and actual weight?** Yes. Standard Odoo pieces and independently measured actual weight remain separate.
+
+**Is actual weight a fixed conversion?** No. Nominal KG per piece is a comparison reference; each executed operation needs an actual measurement.
+
+**Can I activate existing stock?** Yes. Prepare each current identity, enter measured opening weight, submit for independent approval and post activation.
+
+**Are lot-specific weights available?** Yes. Exact lot, location and package identities retain separate balances and history.
+
+**Can individual serials have different weights?** Yes. Each serial line has one piece and its own measured weight.
+
+**Are packages supported?** Supported measured package movements preserve net product weight. Standalone repacking and nesting are excluded.
+
+**Can partial deliveries have different weights?** Yes. Measure the executed portion; each subsequent backorder requires a new measurement.
+
+**Can weight be corrected independently?** Yes. An independently approved weight-only correction posts a new signed ledger event.
+
+**Does that correction change valuation?** No. Weight-only corrections leave standard pieces, valuation and accounting unchanged.
+
+**Can managers approve tolerance exceptions?** Yes, where the configuration allows independent approval. Hard stock integrity rules remain mandatory.
+
+**Do I need independent approval users?** Yes. At least a requester and a different active company-authorized Catch-Weight Manager are required.
+
+**Does it reserve stock by weight?** No. Standard reservations remain in pieces.
+
+**Does it calculate invoices by weight?** No. Automatic weight pricing, invoicing and weight-based valuation are excluded.
+
+**Does it connect directly to weighing scales?** No scale hardware or IoT integration is included. Staff enter actual measurements.
+
+**Does it support manufacturing or POS?** No. Manufacturing and POS catch-weight integrations are excluded. Industry examples refer to supported inventory operations only.
+
+**Can multiple companies use it?** Yes. Shared products can have independent company configurations, permissions, stock and weight records.
+
+**Can reports be exported?** Seven fixed-schema CSV exports are Excel-compatible. Delivery slips print as PDF through the server renderer. Native XLSX is excluded.
+
+**How do I request a demo or support?** Use Request Demo or Contact Support below to compose an email to patelyash.gokul@gmail.com. A configured email application is required.
+
+Support: patelyash.gokul@gmail.com. No support response-time guarantee or live demo credentials are provided.

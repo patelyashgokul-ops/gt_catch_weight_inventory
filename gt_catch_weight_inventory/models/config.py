@@ -60,7 +60,7 @@ class CatchWeightConfig(models.Model):
             self._authorize([vals.get('company_id', self.env.company.id)])
             self._validate_numeric_values(vals)
             if vals.get('activation_date') or vals.get('state') == 'active':
-                raise ValidationError(_("Operational activation requires the verified stock engine and measured opening balances in later phases."))
+                raise ValidationError(_("Activate tracking by posting an independently approved measured opening balance."))
             vals['configured_by_id'] = self.env.uid
             if not vals.get('active', True) or vals.get('state') == 'archived':
                 vals.update(active=False, state='archived')
@@ -78,7 +78,7 @@ class CatchWeightConfig(models.Model):
         self.env['gt.cw.stock.revision']._acquire([(c.company_id.id, c.product_id.id) for c in self])
         self._validate_numeric_values(vals)
         if {'activation_date', 'configured_by_id'} & vals.keys() or vals.get('state') == 'active':
-            raise ValidationError(_("Operational activation and activation metadata are unavailable until measured openings and reconciliation are implemented."))
+            raise ValidationError(_("Activation and its audit metadata can only be recorded by posting an independently approved measured opening balance."))
         if set(vals) - {'notes'}:
             for record in self:
                 if record._has_history():
