@@ -408,41 +408,83 @@ class TestReporting(CatchWeightCase, HttpCase):
         _logger.info('P5 MIXED PDF actual: 4 measured identities; 7 tracked PCS / 70.00 KG; ordinary product preserved; %s bytes', len(pdf))
 
     def test_p5_large_isolated_reporting_fixture(self):
-        """Synthetic read benchmark, rolled back; public posting tested separately."""
+        """Valid isolated synthetic history across two authorized companies."""
+        companies = [self.company, self.other_company]
+        warehouses = [self.warehouse, self.other_warehouse]
         products = self.env['product.product'].create([{'name': 'P5 benchmark %03d' % i,
-            'type': 'consu', 'is_storable': True, 'uom_id': self.unit.id} for i in range(100)])
-        locations = self.env['stock.location'].create([{'name': 'P5 benchmark location %02d' % i,
-            'usage': 'internal', 'company_id': self.company.id, 'location_id': self.warehouse.view_location_id.id}
-            for i in range(10)])
-        configs = self.configs.create([self.config_values(product_id=p.id) for p in products])
-        self.env['stock.quant'].create([{'product_id': p.id, 'location_id': location.id, 'quantity': 10}
-                                       for p in products for location in locations])
-        # Trusted fixture construction cannot be invoked from production RPC.
-        balances = super(ProtectedWeightRecord, self.env['gt.cw.balance']).create([
-            {'company_id': self.company.id, 'product_id': p.id, 'location_id': location.id, 'weight_kg': 100}
-            for p in products for location in locations])
-        events = super(ProtectedWeightRecord, self.env['gt.cw.ledger']).create([
-            {'company_id': self.company.id, 'product_id': p.id, 'location_id': self.supplier.id,
-             'location_dest_id': location.id, 'event_key': 'P5-BENCH-%s-%s-%s' % (p.id, location.id, i),
-             'transaction_type': 'receipt', 'piece_quantity': 1, 'weight_kg': 10, 'original_measurement': 10,
-             'original_uom_id': self.kg.id, 'nominal_weight_kg': 10, 'expected_weight_kg': 10,
-             'user_id': self.operator.id}
-            for p in products for location in locations for i in range(10)])
+            'type': 'consu', 'is_storable': True, 'uom_id': self.unit.id,
+            'tracking': 'serial' if i < 2 else 'lot' if i < 5 else 'none'} for i in range(100)])
+        locations = [self.env['stock.location'].create([{'name': 'P5 benchmark location %s %02d' % (c.id, i),
+            'usage': 'internal', 'company_id': c.id, 'location_id': w.view_location_id.id} for i in range(10)])
+            for c, w in zip(companies, warehouses)]
+        configs = self.env['gt.cw.config'].with_user(self.multi_manager).with_context(
+            allowed_company_ids=[c.id for c in companies]).create([
+                self.config_values(product_id=p.id, company_id=companies[i % 2].id) for i, p in enumerate(products)])
+        identities, quant_values, balance_values, event_values = [], [], [], []
+        for index, product in enumerate(products):
+            company = companies[index % 2]
+            for place, location in enumerate(locations[index % 2]):
+                ordinal = index * 10 + place
+                serial = index < 2
+                # Serial histories alternate ten receipts and nine deliveries,
+                # ending with exactly one measured serial in one identity.
+                # 180 ordinary/lot identities have nine receipts instead of ten,
+                # maintaining an exact total of 10,000 valid whole-piece events.
+                count = 19 if serial else 9 if ordinal < 200 else 10
+                pieces = 1 if serial else count
+                lot = self.env['stock.lot']
+                if product.tracking != 'none':
+                    lot = lot.create({'name': 'P5 BENCH LOT %s' % ordinal,
+                        'company_id': company.id, 'product_id': product.id})
+                package = self.env['stock.package']
+                if ordinal < 100:
+                    package = package.create({'name': 'P5 BENCH PACKAGE %s' % ordinal})
+                identity = {'company_id': company.id, 'product_id': product.id,
+                            'location_id': location.id, 'lot_id': lot.id, 'package_id': package.id}
+                quant_values.append(dict(identity, quantity=pieces))
+                balance_values.append(dict(identity, weight_kg=pieces * 10))
+                for event_index in range(count):
+                    outgoing = serial and event_index % 2 == 1
+                    event_values.append({'company_id': company.id, 'product_id': product.id,
+                        'location_id': location.id if outgoing else self.supplier.id,
+                        'location_dest_id': self.customer.id if outgoing else location.id,
+                        'package_id': package.id if outgoing else False,
+                        'result_package_id': package.id if not outgoing else False, 'lot_id': lot.id,
+                        'event_key': 'P5-BENCH-%s-%s' % (ordinal, event_index),
+                        'transaction_type': 'delivery' if outgoing else 'receipt', 'piece_quantity': 1,
+                        'weight_kg': 10, 'original_measurement': 10, 'original_uom_id': self.kg.id,
+                        'nominal_weight_kg': 10, 'expected_weight_kg': 10,
+                        'user_id': self.multi_manager.id, 'measured_by_id': self.multi_manager.id})
+        self.assertEqual(len(quant_values), 1000)
+        self.assertEqual(len(event_values), 10000)
+        self.env['stock.quant'].create(quant_values)
+        # Trusted fixture construction only; no production RPC can invoke it.
+        balances = super(ProtectedWeightRecord, self.env['gt.cw.balance']).create(balance_values)
+        events = super(ProtectedWeightRecord, self.env['gt.cw.ledger']).create(event_values)
         self.env.flush_all()
         self.cr.execute("UPDATE gt_cw_config SET state='active' WHERE id=ANY(%s)", [configs.ids])
         self.env.invalidate_all()
-        before = self.cr.sql_log_count
-        start = perf_counter()
-        data = self.report().get_dashboard()
-        elapsed, queries = perf_counter()-start, self.cr.sql_log_count-before
-        self.assertEqual(data['active_products'], 100)
-        self.assertEqual(data['row_count'], 1000)
-        self.assertEqual(data['pieces'], 10000)
-        self.assertEqual(data['known_weight_kg'], 100000)
-        self.assertEqual(data['movements']['receipt']['count'], 10000)
-        start = perf_counter()
-        exported = self.report().export_csv('movements')
-        export_elapsed = perf_counter()-start
-        self.assertEqual(len(list(csv.reader(io.StringIO(exported['content'].lstrip('\ufeff'))))), 10001)
-        _logger.info('P5 BENCH actual: 100 products, %s balances, %s ledger events; dashboard %.3fs / %s queries; CSV %.3fs / %s bytes',
-                     len(balances), len(events), elapsed, queries, export_elapsed, len(exported['content'].encode('utf-8')))
+        auditor = self.make_user('p5_performance_multi_auditor', 'group_cw_auditor', companies)
+        report = self.env['gt.cw.dashboard'].with_user(auditor).with_context(allowed_company_ids=[c.id for c in companies])
+        total_pieces, total_kg = 0, 0
+        observations = []
+        for company in companies:
+            before, start = self.cr.sql_log_count, perf_counter()
+            data = report.get_dashboard({'company_id': company.id})
+            elapsed, queries = perf_counter()-start, self.cr.sql_log_count-before
+            self.assertEqual(data['active_products'], 50)
+            self.assertEqual(data['row_count'], 500)
+            self.assertEqual(data['pieces'], 4820)
+            self.assertEqual(data['known_weight_kg'], 48200)
+            self.assertEqual(data['movements']['receipt']['count'], 4910)
+            self.assertEqual(data['movements']['delivery']['count'], 90)
+            start = perf_counter()
+            exported = report.export_csv('movements', {'company_id': company.id})
+            export_elapsed = perf_counter()-start
+            self.assertEqual(len(list(csv.reader(io.StringIO(exported['content'].lstrip('\ufeff'))))), 5001)
+            total_pieces += data['pieces']; total_kg += data['known_weight_kg']
+            observations.append((company.id, elapsed, queries, export_elapsed, len(exported['content'].encode('utf-8'))))
+        self.assertEqual(total_pieces, 9640)
+        self.assertEqual(total_kg, 96400)
+        _logger.info('P5 BENCH actual: 100 products, %s balances, %s ledger events; two authorized companies; 20 serial identities, 30 lot identities, 100 packages; company/dashboard seconds/queries/CSV seconds/bytes: %s',
+                     len(balances), len(events), observations)

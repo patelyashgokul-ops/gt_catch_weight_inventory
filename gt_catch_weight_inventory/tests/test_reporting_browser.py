@@ -69,7 +69,7 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
                 if (values()[1] !== '10' || !values()[2].startsWith('99')) throw new Error('Date changed current stock');
                 document.querySelector('.o_gt_cw_dashboard header button').click();
                 await wait(() => document.querySelectorAll('.cw-kpis strong').length === 6 &&
-                    !document.querySelector('[name=date_from]').value && document.body.innerText.includes('receipt'));
+                    !document.querySelector('[name=date_from]').value && document.body.innerText.toLowerCase().includes('receipt'));
                 change('unit', 'lb'); document.querySelector('.o_gt_cw_dashboard form').requestSubmit();
                 await wait(() => values()[2]?.includes('LB'));
                 if (!values()[2].startsWith('218.26')) throw new Error('LB display does not match canonical total: ' + values()[2]);
