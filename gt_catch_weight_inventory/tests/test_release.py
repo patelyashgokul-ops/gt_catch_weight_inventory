@@ -1,0 +1,110 @@
+"""Final commercial scenario, with opening history distinct from receipts."""
+import csv
+import io
+import logging
+from unittest.mock import patch
+
+from odoo.tests import tagged
+from .common import CatchWeightCase
+from .test_inventory_execution import TestInventoryExecution
+
+_logger = logging.getLogger(__name__)
+
+
+@tagged('post_install', '-at_install', 'gt_cw_release')
+class TestRelease(CatchWeightCase):
+    activate = TestInventoryExecution.activate
+    adjustment = TestInventoryExecution.adjustment
+    operation = TestInventoryExecution.operation
+    complete = TestInventoryExecution.complete
+    stock = TestInventoryExecution.stock
+    assert_stock = TestInventoryExecution.assert_stock
+    exception = TestInventoryExecution.exception
+
+    def setUp(self):
+        super().setUp()
+        self.supplier = self.env.ref('stock.stock_location_suppliers')
+        self.customer = self.env.ref('stock.stock_location_customers')
+        self.target_warehouse = self.env['stock.warehouse'].create({
+            'name': 'Release Warehouse B', 'code': 'R6B', 'company_id': self.company.id})
+        self.target = self.target_warehouse.lot_stock_id
+        self.config = self.configs.create(self.config_values())
+        self.config.action_request_pending()
+
+    def test_release_opening_lifecycle_dashboard_and_csv(self):
+        opening = self.activate(100, 986.5)
+        self.assert_stock(self.location, 100, 986.5)
+        self.complete(20, 198.5)
+        self.assert_stock(self.location, 120, 1185)
+        delivery, move, line = self.complete(30, 294.7, source=self.location, dest=self.customer)
+        self.assert_stock(self.location, 90, 890.3)
+        weight = self.adjustment(90, 887)
+        weight.with_user(self.manager).action_post()
+        self.assert_stock(self.location, 90, 887)
+        dual = self.adjustment(88, 867.2, 'dual')
+        dual.with_user(self.manager).action_post()
+        self.assert_stock(self.location, 88, 867.2)
+        self.complete(20, 197.1, source=self.location, dest=self.target)
+        self.assert_stock(self.location, 68, 670.1)
+        self.assert_stock(self.target, 20, 197.1)
+        self.complete(5, 49.2, source=self.customer, dest=self.target, original=move)
+        self.assert_stock(self.target, 25, 246.3)
+        report = self.env['gt.cw.dashboard'].with_user(self.auditor).with_context(allowed_company_ids=self.company.ids)
+        filters = {'product_id': self.product.id}
+        data = report.get_dashboard(filters)
+        self.assertEqual(data['pieces'], 93)
+        self.assert_weight(data['known_weight_kg'], 916.4)
+        self.assertFalse(data['incomplete'])
+        movements = data['movements']
+        for kind, pieces, kg in [('opening', 100, 986.5), ('receipt', 20, 198.5),
+                                  ('delivery', 30, 294.7), ('customer_return', 5, 49.2),
+                                  ('internal', 20, 197.1)]:
+            # Opening is a signed control entry, not physical movement volume.
+            self.assert_weight(movements[kind]['net_kg'] if kind == 'opening' else movements[kind]['weight_kg'], kg)
+            self.assertEqual(movements[kind]['net_pieces'] if kind == 'opening' else movements[kind]['pieces'], pieces)
+        self.assertEqual(movements['internal']['net_kg'], 0)
+        self.assertEqual(movements['internal']['net_pieces'], 0)
+        self.assert_weight(sum(movements[k]['correction_kg'] for k in ('inventory', 'correction')), -23.1)
+        events = self.env['gt.cw.ledger'].search([('company_id', '=', self.company.id), ('product_id', '=', self.product.id)])
+        self.assertEqual(len(events), 7)
+        self.assertEqual(len(set(events.mapped('event_key'))), 7)
+        self.assertEqual(opening.approved_by_id, self.manager)
+        self.assertEqual(weight.approved_by_id, self.manager)
+        self.assertEqual(dual.approved_by_id, self.manager)
+        for warehouse, pieces, kg in [(self.warehouse, 68, 670.1), (self.target_warehouse, 25, 246.3)]:
+            scoped = report.get_dashboard(dict(filters, warehouse_id=warehouse.id))
+            self.assertEqual(scoped['pieces'], pieces)
+            self.assert_weight(scoped['known_weight_kg'], kg)
+        history = self.env['gt.cw.inventory']._history(self.config)
+        self.assertEqual(sum(p for p, kg in history.values()), 93)
+        self.assert_weight(float(sum(kg for p, kg in history.values())), 916.4)
+        for kind in ('stock', 'movements', 'variance', 'corrections', 'returns', 'reconciliation', 'exceptions'):
+            result = report.export_csv(kind, filters)
+            rows = list(csv.reader(io.StringIO(result['content'].lstrip('\ufeff'))))
+            self.assertTrue(rows[0])
+        details = delivery.with_user(self.operator)._cw_delivery_details()
+        self.assertEqual(sum(d['pieces'] for d in details), 30)
+        self.assert_weight(sum(d['weight_kg'] for d in details), 294.7)
+        _logger.info('RELEASE ACTUAL: A 68 PCS / 670.10 KG; B 25 PCS / 246.30 KG; company 93 PCS / 916.40 KG; opening 986.50 KG; receipt 198.50 KG; corrections -23.10 KG; internal net zero.')
+
+    def test_release_opening_activation_audit_failure_is_atomic(self):
+        self.env['stock.quant'].create({'product_id': self.product.id, 'location_id': self.location.id, 'quantity': 10})
+        opening = self.env['gt.cw.opening'].with_user(self.operator).create({
+            'company_id': self.company.id, 'config_id': self.config.id,
+            'assigned_user_id': self.manager.id, 'reason': 'Release activation rollback boundary'})
+        opening.action_prepare()
+        opening.line_ids.write({'measured_actual_weight': 99})
+        opening.action_submit()
+        opening.with_user(self.manager).action_approve()
+        model = type(self.env['gt.cw.inventory'])
+        with patch.object(model, '_invalidate_products', side_effect=RuntimeError('test-only late activation failure')):
+            with self.assertRaises(RuntimeError):
+                opening.with_user(self.manager).action_post()
+        self.assertEqual(self.config.state, 'pending')
+        self.assertEqual(opening.state, 'approved')
+        domain = [('product_id', '=', self.product.id)]
+        self.assertFalse(self.env['gt.cw.balance'].search(domain))
+        self.assertFalse(self.env['gt.cw.ledger'].search(domain))
+        self.assertFalse(self.env['gt.cw.activation'].search(domain))
+        opening.with_user(self.manager).action_post()
+        self.assert_stock(self.location, 10, 99)
