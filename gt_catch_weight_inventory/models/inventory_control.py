@@ -505,7 +505,7 @@ class Adjustment(models.Model):
         history = self.env['gt.cw.inventory']._history(self.config_id)
         for line in self.line_ids:
             if (stock.get(line._key(), 0) != line.system_piece_quantity
-                    or canonical(line.source_balance_id.weight_kg) != canonical(line.system_weight_kg)
+                    or canonical(line.source_balance_id.weight_kg or 0) != canonical(line.system_weight_kg)
                     or history.get(line._key(), (0, canonical(0))) != (line.system_piece_quantity, canonical(line.system_weight_kg))):
                 raise ValidationError(_('Inventory snapshot changed or system history is inconsistent.'))
             if self.adjustment_type != 'dual' and line.piece_difference:

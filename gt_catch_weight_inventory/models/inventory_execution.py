@@ -204,6 +204,11 @@ class AdjustmentExecution(models.Model):
                     ('location_id', '=', line.location_id.id), ('lot_id', '=', line.lot_id.id),
                     ('package_id', '=', line.package_id.id), ('owner_id', '=', False)]
                 quants = self.env['stock.quant'].search(domain)
+                if not quants and not line.system_piece_quantity:
+                    with completion_scope(_QUANT_SCOPE):
+                        quants = self.env['stock.quant'].create({'product_id': line.product_id.id,
+                            'location_id': line.location_id.id, 'lot_id': line.lot_id.id,
+                            'package_id': line.package_id.id, 'quantity': 0})
                 if len(quants) != 1:
                     raise ValidationError(_('Merge duplicate standard quants through Odoo before adjustment.'))
                 if line.counted_piece_quantity < quants.reserved_quantity:
@@ -224,5 +229,6 @@ class AdjustmentExecution(models.Model):
                 if sum(self.env['stock.quant'].search(domain).mapped('quantity')) != line.counted_piece_quantity:
                     raise ValidationError(_('Standard inventory result differs from the approved count.'))
             self.env['gt.cw.inventory.execution']._post_weight(line, 'inventory' if self.adjustment_type == 'dual' else 'correction', move)
-        self.env['gt.cw.stock.revision']._acquire([(self.company_id.id, self.product_id.id)], changed=True)
+        self.env['gt.cw.inventory']._discover(self.config_id)
         self._set({'state': 'posted', 'posted_by_id': self.env.uid, 'posted_at': fields.Datetime.now()})
+        self.env['gt.cw.stock.revision']._acquire([(self.company_id.id, self.product_id.id)], changed=True)

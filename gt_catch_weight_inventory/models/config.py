@@ -62,12 +62,15 @@ class CatchWeightConfig(models.Model):
             vals['configured_by_id'] = self.env.uid
             if not vals.get('active', True) or vals.get('state') == 'archived':
                 vals.update(active=False, state='archived')
+        self.env['gt.cw.stock.revision']._acquire([
+            (v.get('company_id', self.env.company.id), v.get('product_id')) for v in vals_list])
         records = super().create(vals_list)
         records._validate_configuration()
         return records
 
     def write(self, vals):
         self._authorize(self.company_id.ids + ([vals['company_id']] if vals.get('company_id') else []))
+        self.env['gt.cw.stock.revision']._acquire([(c.company_id.id, c.product_id.id) for c in self])
         self._validate_numeric_values(vals)
         if {'activation_date', 'configured_by_id'} & vals.keys() or vals.get('state') == 'active':
             raise ValidationError(_("Operational activation and activation metadata are unavailable until measured openings and reconciliation are implemented."))
@@ -88,7 +91,11 @@ class CatchWeightConfig(models.Model):
 
     def unlink(self):
         self._authorize(self.company_id.ids)
-        if any(record._has_history() for record in self):
+        self.env['gt.cw.stock.revision']._acquire([(c.company_id.id, c.product_id.id) for c in self])
+        if any(record._has_history() or self.env['gt.cw.activation'].search_count([('config_id', '=', record.id)])
+               or self.env['stock.quant'].sudo().search_count([
+                   ('product_id', '=', record.product_id.id), ('company_id', '=', record.company_id.id),
+                   ('quantity', '!=', 0), ('location_id.usage', 'in', ['internal', 'transit'])]) for record in self):
             raise ValidationError(_("Configurations with weight history cannot be deleted."))
         return super().unlink()
 
