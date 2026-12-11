@@ -87,7 +87,7 @@ class TestReporting(CatchWeightCase, HttpCase):
             count = self.env[action['res_model']].with_user(self.auditor).search_count(action['domain'])
             expected = {'products': 1, 'exceptions': data['pending_exceptions'],
                         'corrections': data['pending_corrections'], 'openings': data['pending_openings'],
-                        'movements': 7}[key]
+                        'movements': 7, 'review': 0}[key]
             self.assertEqual(count, expected)
         for kind in ['stock', 'movements', 'variance', 'corrections', 'returns', 'reconciliation', 'exceptions']:
             exported = report.export_csv(kind, filters)
@@ -141,6 +141,8 @@ class TestReporting(CatchWeightCase, HttpCase):
             investigation.action_check()
         self.assertEqual(report.get_dashboard()['discrepancies'], 2,
                          'Repeated evidence for the same two identities must not multiply current issues')
+        narrowed = report.get_dashboard({'discrepancies_only': True})
+        self.assertEqual(narrowed['row_count'], narrowed['discrepancies'])
 
     def test_p5_physical_discrepancy_is_separate_from_current_balance(self):
         self.activate(10, 100)
@@ -214,6 +216,8 @@ class TestReporting(CatchWeightCase, HttpCase):
         self.assertEqual(data['pending_exceptions'], 0)
         self.assertEqual(data['variance']['out_of_tolerance'], 1)
         self.assertEqual(data['variance']['approved_exceptions'], 1)
+        self.assertEqual(data['review_states']['consumed'], 1)
+        self.assertEqual(data['recent_decisions'][0]['state'], 'consumed')
         correction = self.adjustment(10, 81)
         self.assertEqual(self.report().get_dashboard()['pending_corrections'], 1)
         correction.with_user(self.manager).action_post()

@@ -31,7 +31,8 @@ class Dashboard(models.AbstractModel):
             raise ValidationError(_('Report filters must be an object.'))
         filters = dict(filters or {})
         allowed = {'company_id', 'warehouse_id', 'location_id', 'product_id', 'category_id',
-                   'lot_id', 'package_id', 'movement_type', 'date_from', 'date_to', 'unit', 'identity_kind', 'sort'}
+                   'lot_id', 'package_id', 'movement_type', 'date_from', 'date_to', 'unit', 'identity_kind', 'sort',
+                   'discrepancies_only'}
         if set(filters) - allowed:
             raise ValidationError(_('Unknown report filter.'))
         filters['company_id'] = filters.get('company_id') or self.env.company.id
@@ -59,6 +60,8 @@ class Dashboard(models.AbstractModel):
             raise ValidationError(_('Unknown stock register.'))
         if filters.get('sort', 'product') not in ('product', 'location', 'weight', 'pieces'):
             raise ValidationError(_('Unknown stock sort.'))
+        if 'discrepancies_only' in filters and type(filters['discrepancies_only']) is not bool:
+            raise ValidationError(_('Discrepancy filter must be true or false.'))
         if filters.get('movement_type') and filters['movement_type'] not in dict(
                 self.env['gt.cw.ledger']._fields['transaction_type'].selection):
             raise ValidationError(_('Unknown movement type.'))
@@ -219,6 +222,8 @@ class Dashboard(models.AbstractModel):
             category_products = self.env['product.product'].search([
                 ('id', 'in', products.ids), ('categ_id', 'child_of', f['category_id'])])
         sort = f.get('sort', 'product')
+        if f.get('discrepancies_only'):
+            rows = [r for r in rows if r['unresolved_discrepancy']]
         rows.sort(key=lambda r: (-(r['weight_kg'] or 0) if sort == 'weight' else
                                 -r['pieces'] if sort == 'pieces' else r[sort], r['location_id'], r['lot_id'], r['package_id']))
         return rows, configs.filtered(lambda c: (not f.get('product_id') or c.product_id.id == f['product_id'])
@@ -293,6 +298,20 @@ class Dashboard(models.AbstractModel):
                    'corrections': self._action('gt.cw.adjustment', adjustment_domain),
                    'openings': self._action('gt.cw.opening', opening_domain),
                    'movements': self._action('gt.cw.ledger', domain)}
+        review_domain = [term for term in exception_domain if not isinstance(term, tuple)
+                         or term[0] not in ('state', 'classification')]
+        self._aggregate_access('gt.cw.exception', review_domain, ['product_id'])
+        review_states = dict(self.env['gt.cw.exception']._read_group(review_domain, ['state'], ['__count']))
+        actions['review'] = self._action('gt.cw.exception', review_domain)
+        decisions = self.env['gt.cw.exception'].search(review_domain + [
+            ('state', 'in', ['approved', 'consumed', 'rejected', 'invalidated'])], order='write_date desc, id desc', limit=5)
+        approvals = self.env['gt.cw.adjustment'].search(adjustment_domain + [('state', '=', 'approved')],
+                                                      order='approved_at desc, id desc', limit=5)
+        def activity(records):
+            self._relation_access(records, ['product_id'])
+            return [dict(id=r.id, reference=r.name, product=r.product_id.display_name, state=r.state,
+                action={'type': 'ir.actions.act_window', 'name': r.name, 'res_model': r._name,
+                        'res_id': r.id, 'view_mode': 'form'}) for r in records]
         recent = ledger.search(domain, limit=8)
         self._relation_access(recent, ['product_id', 'location_id', 'location_dest_id', 'lot_id', 'package_id',
                                        'result_package_id', 'picking_id'])
@@ -314,6 +333,7 @@ class Dashboard(models.AbstractModel):
             pending_exceptions=self.env['gt.cw.exception'].search_count(exception_domain),
             pending_corrections=self.env['gt.cw.adjustment'].search_count(adjustment_domain),
             pending_openings=self.env['gt.cw.opening'].search_count(opening_domain), stale_approvals=stale_approvals,
+            review_states=review_states, recent_decisions=activity(decisions), recent_approvals=activity(approvals),
             movements=movements, variance=dict(expected_kg=expected, actual_kg=actual, net_kg=actual-expected,
                 absolute_kg=positive[0]-negative[0], percent=(actual-expected)/expected*100 if expected else None,
                 underweight=negative[1], overweight=positive[1], approved_exceptions=approved_exceptions,
