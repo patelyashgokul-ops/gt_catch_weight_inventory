@@ -121,8 +121,11 @@ class TestReporting(CatchWeightCase, HttpCase):
         self.assertEqual(row['reserved'], 3)
         self.assertEqual(row['unreserved'], 7)
         self.assertEqual(row['weight_kg'], 100)
-        self.product.write({'name': '=HYPERLINK("malicious")'})
-        self.assertIn("'=HYPERLINK", report.export_csv('stock')['content'])
+        for name in ['=HYPERLINK("malicious")', '+SUM(1,1)', '-SUM(1,1)', '@SUM(1,1)',
+                     '   =SUM(1,1)', '\t=SUM(1,1)']:
+            self.product.write({'name': name})
+            csv_rows = list(csv.reader(io.StringIO(report.export_csv('stock')['content'].lstrip('\ufeff'))))
+            self.assertTrue(csv_rows[1][0].startswith("'"), 'Untrusted spreadsheet formula must be text')
         # Isolated corruption fixtures: reporting must retain both unmatched sides.
         self.env['gt.cw.balance'].flush_model()
         self.cr.execute('UPDATE gt_cw_balance SET location_id=%s WHERE product_id=%s', [self.target.id, self.product.id])
@@ -132,6 +135,29 @@ class TestReporting(CatchWeightCase, HttpCase):
         self.assertEqual(data['discrepancies'], 2)
         self.assertIsNone(next(r for r in data['rows'] if r['location_id'] == self.location.id)['weight_kg'])
         self.assertTrue(any(r['location_id'] == self.target.id and r['weight_kg'] == 100 for r in data['rows']))
+        for unused in range(2):
+            investigation = self.env['gt.cw.reconciliation'].with_user(self.supervisor).create({
+                'company_id': self.company.id, 'config_id': self.config.id})
+            investigation.action_check()
+        self.assertEqual(report.get_dashboard()['discrepancies'], 2,
+                         'Repeated evidence for the same two identities must not multiply current issues')
+
+    def test_p5_physical_discrepancy_is_separate_from_current_balance(self):
+        self.activate(10, 100)
+        for unused in range(2):
+            investigation = self.env['gt.cw.reconciliation'].with_user(self.supervisor).create({
+                'company_id': self.company.id, 'config_id': self.config.id})
+            investigation.action_check()
+            self.assertEqual(investigation.line_ids.system_status, 'balanced')
+            investigation.line_ids.write({'counted_piece_quantity': 9, 'measured_actual_weight': 90})
+            investigation.line_ids.action_record_physical()
+        data = self.report().get_dashboard()
+        self.assertEqual(data['pieces'], 10)
+        self.assertEqual(data['known_weight_kg'], 100)
+        self.assertFalse(data['incomplete'])
+        self.assertEqual(data['discrepancies'], 1)
+        self.assertTrue(data['rows'][0]['last_physical_count'])
+        self.assertEqual(data['rows'][0]['reconciliation_status'], 'piece_difference')
 
     def test_p5_snapshot_variance_and_weighted_aggregation(self):
         self.activate(0, 0)
