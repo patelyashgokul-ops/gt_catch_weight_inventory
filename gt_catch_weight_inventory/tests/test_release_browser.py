@@ -11,7 +11,15 @@ from .test_reporting_browser import TestReportingBrowser
 
 @tagged('post_install', '-at_install', 'gt_cw_phase5_browser', '-standard')
 class TestReleaseBrowser(CatchWeightCase, HttpCase):
-    setUp = TestRelease.setUp
+    def setUp(self):
+        super().setUp()
+        self.supplier = self.env.ref('stock.stock_location_suppliers')
+        self.customer = self.env.ref('stock.stock_location_customers')
+        self.target_warehouse = self.env['stock.warehouse'].create({
+            'name': 'Release Warehouse B', 'code': 'R6B', 'company_id': self.company.id})
+        self.target = self.target_warehouse.lot_stock_id
+        self.config = self.configs.create(self.config_values())
+        self.config.action_request_pending()
     activate = TestRelease.activate
     adjustment = TestRelease.adjustment
     operation = TestRelease.operation
