@@ -8,6 +8,7 @@ import pytz
 
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, ValidationError
+from odoo.fields import Domain
 
 
 COMPARABLE = ['receipt', 'delivery', 'internal', 'customer_return', 'vendor_return', 'scrap']
@@ -545,3 +546,41 @@ class LedgerReporting(models.Model):
         for event in self:
             event.report_variance_percent = (event.variance_weight_kg / event.expected_weight_kg * 100
                 if event.transaction_type in COMPARABLE and event.expected_weight_kg else 0)
+
+
+# Use a Python Domain for the internal anti-join: Odoo intentionally rejects
+# internal any! operators supplied as domain-list strings in access CSV files.
+# This only excludes headers containing inaccessible evidence; it grants no access.
+def _search_report_lines_readable(self, operator, value):
+    allowed = Domain('line_ids', 'not any!', ~Domain('id', 'access', 'read'))
+    if operator == 'in':
+        return allowed if True in value else ~allowed
+    if operator == '=':
+        return allowed if value else ~allowed
+    if operator == '!=':
+        return ~allowed if value else allowed
+    return NotImplemented
+
+
+def _compute_report_lines_readable(self):
+    readable = self.filtered_domain(_search_report_lines_readable(self, '=', True))
+    for record in self:
+        record.report_lines_readable = record in readable
+
+
+class OpeningReporting(models.Model):
+    _inherit = 'gt.cw.opening'
+    report_lines_readable = fields.Boolean(compute=_compute_report_lines_readable,
+                                          search=_search_report_lines_readable)
+
+
+class AdjustmentReporting(models.Model):
+    _inherit = 'gt.cw.adjustment'
+    report_lines_readable = fields.Boolean(compute=_compute_report_lines_readable,
+                                          search=_search_report_lines_readable)
+
+
+class ReconciliationReporting(models.Model):
+    _inherit = 'gt.cw.reconciliation'
+    report_lines_readable = fields.Boolean(compute=_compute_report_lines_readable,
+                                          search=_search_report_lines_readable)
