@@ -337,7 +337,9 @@ class StockEngine(models.AbstractModel):
             raise ValidationError(_('Standard stock completion differs from the measured stock identities; the transaction was rolled back.'))
 
     def _create_ledger(self, values):
-        return super(ProtectedWeightRecord, self.env['gt.cw.ledger'].sudo()).create(values)
+        ledger = self.env['gt.cw.ledger'].sudo().with_context({
+            key: value for key, value in self.env.context.items() if not key.startswith('default_')})
+        return super(ProtectedWeightRecord, ledger).create(dict(values, transaction_date=fields.Datetime.now()))
 
 
 class StockMoveLine(models.Model):
@@ -379,7 +381,7 @@ class StockMoveLine(models.Model):
             if original:
                 returned = self.env['gt.cw.ledger'].search([('original_ledger_id', '=', original.id)])
                 line.cw_eligible_return_pieces = original.piece_quantity - sum(returned.mapped('piece_quantity'))
-                line.cw_eligible_return_weight_kg = original.weight_kg - sum(returned.mapped('weight_kg'))
+                line.cw_eligible_return_weight_kg = max(0, original.weight_kg - sum(returned.mapped('weight_kg')))
 
     @api.depends('company_id', 'product_id', 'location_id', 'lot_id', 'package_id')
     def _compute_cw_available(self):

@@ -17,7 +17,8 @@ class WeightException(models.Model):
     _description = 'Measured Weight Exception Request'
     _inherit = 'gt.cw.request'
 
-    state = fields.Selection(selection_add=[('consumed', 'Consumed')], ondelete={'consumed': 'restrict'})
+    state = fields.Selection(selection_add=[('consumed', 'Consumed')],
+                             ondelete={'consumed': lambda records: records._deny_consumed_removal()})
     move_line_id = fields.Many2one('stock.move.line', required=True, check_company=True, ondelete='restrict')
     picking_id = fields.Many2one(related='move_line_id.picking_id')
     move_id = fields.Many2one(related='move_line_id.move_id')
@@ -31,6 +32,9 @@ class WeightException(models.Model):
     snapshot_payload = fields.Text(readonly=True)
     consumed_at = fields.Datetime(readonly=True, copy=False)
     consumed_ledger_id = fields.Many2one('gt.cw.ledger', readonly=True, check_company=True, ondelete='restrict')
+
+    def _deny_consumed_removal(self):
+        raise ValidationError(_('Consumed exception history cannot be reset or removed.'))
 
     def _current_snapshot(self):
         line = self.move_line_id

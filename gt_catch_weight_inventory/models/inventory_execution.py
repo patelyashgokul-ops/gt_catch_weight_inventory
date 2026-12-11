@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
-from .inventory_control import atomic
+from .inventory_control import atomic, no_client_defaults
 from .foundation import ProtectedWeightRecord
 from .stock_engine import StockMoveLine, _QUANT_SCOPE, canonical, completion_scope
 from .config import CatchWeightConfig
@@ -59,10 +59,11 @@ class OpeningExecution(models.Model):
             raise ValidationError(_('Configuration already has stock history or an activation event.'))
         for line in self.line_ids.sorted('id'):
             self.env['gt.cw.inventory.execution']._post_weight(line, 'opening')
-        event = super(ActivationAudit, self.env['gt.cw.activation']).create({
+        event = super(ActivationAudit, no_client_defaults(self.env['gt.cw.activation'])).create({
             'company_id': self.company_id.id, 'product_id': self.product_id.id,
             'config_id': self.config_id.id, 'opening_id': self.id, 'user_id': self.env.uid,
-            'approved_by_id': self.approved_by_id.id, 'snapshot_identifier': self.snapshot_identifier})
+            'approved_by_id': self.approved_by_id.id, 'snapshot_identifier': self.snapshot_identifier,
+            'activated_at': fields.Datetime.now()})
         super(CatchWeightConfig, self.config_id).write({'state': 'active', 'activation_date': event.activated_at})
         self._set({'state': 'posted', 'posted_by_id': self.env.uid, 'posted_at': fields.Datetime.now()})
 
