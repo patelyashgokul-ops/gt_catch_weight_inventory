@@ -1,0 +1,17 @@
+<odoo>
+<record id="view_cw_ledger_control_form" model="ir.ui.view">
+    <field name="name">gt.cw.ledger.inventory.controls</field>
+    <field name="model">gt.cw.ledger</field>
+    <field name="inherit_id" ref="view_cw_ledger_form"/>
+    <field name="arch" type="xml">
+        <xpath expr="//sheet" position="inside">
+            <group string="Inventory Control Evidence">
+                <field name="control_line_id"/>
+                <field name="signed_piece_delta" invisible="not control_line_id"/>
+                <field name="signed_weight_delta_kg" invisible="not control_line_id"/>
+                <field name="exception_id"/>
+            </group>
+        </xpath>
+    </field>
+</record>
+</odoo>

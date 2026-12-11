@@ -26,8 +26,8 @@ class CatchWeightConfig(models.Model):
     weight_rounding = fields.Float('Display Rounding', required=True, default=0.01, digits=(24, 9),
                                    help='Positive rounding step in the selected display unit; does not round canonical KG.')
     tolerance_enabled = fields.Boolean()
-    tolerance_policy = fields.Selection([('block', 'Block'), ('approval', 'Require Supervisor Approval')],
-                                         required=True, default='block', help='Policy reference for future phases; no operational approvals yet.')
+    tolerance_policy = fields.Selection([('block', 'Block'), ('approval', 'Require Independent Manager Approval')],
+                                         required=True, default='block', help='Eligible measured business discrepancies require independent manager review; integrity failures cannot be overridden.')
     activation_date = fields.Datetime(readonly=True)
     configured_by_id = fields.Many2one('res.users', default=lambda self: self.env.user, readonly=True, required=True)
     notes = fields.Text()
@@ -43,7 +43,8 @@ class CatchWeightConfig(models.Model):
     def _has_history(self):
         self.ensure_one()
         domain = [('company_id', '=', self.company_id.id), ('product_id', '=', self.product_id.id)]
-        return any(self.env[name].search_count(domain, limit=1) for name in ('gt.cw.balance', 'gt.cw.ledger'))
+        return any(self.env[name].search_count(domain, limit=1)
+                   for name in ('gt.cw.balance', 'gt.cw.ledger', 'gt.cw.activation'))
 
     def _validate_numeric_values(self, values):
         # Validate before Odoo Float conversion/rounding, including import strings.

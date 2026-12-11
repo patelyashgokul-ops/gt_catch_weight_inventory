@@ -88,6 +88,10 @@ class TestInventoryExecution(CatchWeightCase):
         self.assertEqual(opening.state, 'posted')
         self.assertFalse(opening.line_ids)
         self.assert_stock(self.location, 0, 0)
+        with self.assertRaises(ValidationError):
+            self.config.write({'state': 'draft'})
+        with self.assertRaises(ValidationError):
+            self.config.write({'nominal_weight_per_piece': 11})
         self.complete(10, 99)
         self.assert_stock(self.location, 10, 99)
 
