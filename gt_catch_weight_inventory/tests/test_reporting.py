@@ -160,6 +160,13 @@ class TestReporting(CatchWeightCase, HttpCase):
         self.assertEqual(data['discrepancies'], 1)
         self.assertTrue(data['rows'][0]['last_physical_count'])
         self.assertEqual(data['rows'][0]['reconciliation_status'], 'piece_difference')
+        recorded_date = data['rows'][0]['last_physical_count']
+        pending = self.env['gt.cw.reconciliation'].with_user(self.supervisor).create({
+            'company_id': self.company.id, 'config_id': self.config.id})
+        pending.action_check()
+        data = self.report().get_dashboard()
+        self.assertEqual(data['discrepancies'], 1, 'A new uncounted investigation must not clear an unresolved physical issue')
+        self.assertEqual(data['rows'][0]['last_physical_count'], recorded_date)
 
     def test_p5_snapshot_variance_and_weighted_aggregation(self):
         self.activate(0, 0)

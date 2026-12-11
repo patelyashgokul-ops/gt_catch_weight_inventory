@@ -174,16 +174,25 @@ class Dashboard(models.AbstractModel):
         if len(evidence) > MAX_ROWS:
             # No silent truncation of audit evidence that could hide discrepancies.
             raise ValidationError(_('Reconciliation evidence exceeds 10,000 rows. Narrow the filters.'))
-        latest = {}
+        self._relation_access(evidence, IDENTITY)
+        latest, latest_physical = {}, {}
         for line in evidence:
             key = tuple(line[name].id for name in IDENTITY)
             latest.setdefault(key, line)
+            if line.counted_at and (key not in latest_physical or line.counted_at > latest_physical[key].counted_at):
+                latest_physical[key] = line
+        def physical_issue(key):
+            line = latest_physical.get(key)
+            return bool(line and line.reconciliation_id.state != 'resolved'
+                        and (line.physical_piece_difference or line.physical_weight_difference))
+        investigation_keys = {key for key, line in latest.items()
+            if (line.reconciliation_id.state != 'resolved' and line.system_status != 'balanced') or physical_issue(key)}
         config_by_product = {c.product_id.id: c for c in configs}
         rows = []
-        for key in sorted(stock.keys() | weights.keys()):
+        for key in sorted(stock.keys() | weights.keys() | investigation_keys):
             qty, reserved = stock.get(key, (0, 0))
             balance = weights.get(key)
-            if not qty and not reserved and (not balance or not balance.weight_kg):
+            if not qty and not reserved and (not balance or not balance.weight_kg) and key not in investigation_keys:
                 continue
             product = self.env['product.product'].browse(key[1])
             location = self.env['stock.location'].browse(key[2])
@@ -199,6 +208,7 @@ class Dashboard(models.AbstractModel):
             elif (not qty and kg) or (qty and not kg):
                 status = 'inconsistent_balance'
             observation = latest.get(key)
+            physical = latest_physical.get(key)
             if observation and observation.reconciliation_id.state != 'resolved' and observation.system_status != 'balanced':
                 status = observation.system_status
             rows.append(dict(company_id=key[0], product_id=key[1], location_id=key[2], lot_id=key[3],
@@ -211,11 +221,9 @@ class Dashboard(models.AbstractModel):
                 average_kg=kg / qty if qty and kg is not None else None, expected_kg=expected,
                 difference_kg=kg-expected if kg is not None else None, status=status,
                 balance_id=balance.id if balance else False,
-                unresolved_discrepancy=bool(status != 'current_balance' or (observation
-                    and observation.reconciliation_id.state != 'resolved'
-                    and observation.physical_status in ('piece_difference', 'weight_difference'))),
-                last_physical_count=fields.Datetime.to_string(observation.counted_at) if observation else False,
-                reconciliation_status=observation.physical_status if observation else 'not_physically_verified',
+                unresolved_discrepancy=bool(status != 'current_balance' or physical_issue(key)),
+                last_physical_count=fields.Datetime.to_string(physical.counted_at) if physical else False,
+                reconciliation_status=physical.physical_status if physical else 'not_physically_verified',
                 last_movement=fields.Datetime.to_string(balance.last_movement_date) if balance else False))
         category_products = products
         if f.get('category_id'):
