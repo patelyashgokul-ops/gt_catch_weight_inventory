@@ -11,3 +11,4 @@ from . import test_reporting_browser
 from . import test_release
 from . import test_release_browser
 from . import test_release_pdf
+from . import test_release_ui

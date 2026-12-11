@@ -31,8 +31,8 @@
           <div class="alert alert-info" role="alert">Enter independently measured absolute totals. Nominal weight is never actual weight. Independent approval and posting are separate actions.</div>
           <group>
             <field name="name"/>
-            <field name="company_id" readonly="state != 'draft'"/>
-            <field name="config_id" readonly="state != 'draft'"/>
+            <field name="company_id" readonly="id"/>
+            <field name="config_id" readonly="id"/>
             <field name="product_id"/>
             <field name="assigned_user_id" readonly="state != 'draft'"/>
             <field name="reason" readonly="state != 'draft'"/>
@@ -124,8 +124,8 @@
           <div class="alert alert-info" role="alert">Enter independently measured absolute totals. Nominal weight is never actual weight. Independent approval and posting are separate actions.</div>
           <group>
             <field name="name"/>
-            <field name="company_id" readonly="state != 'draft'"/>
-            <field name="config_id" readonly="state != 'draft'"/>
+            <field name="company_id" readonly="id"/>
+            <field name="config_id" readonly="id"/>
             <field name="product_id"/>
             <field name="assigned_user_id" readonly="state != 'draft'"/>
             <field name="reason" readonly="state != 'draft'"/>
@@ -138,8 +138,8 @@
             <field name="posted_by_id"/>
             <field name="posted_at"/>
             <field name="snapshot_identifier"/>
-            <field name="adjustment_type" readonly="state != 'draft'"/>
-            <field name="reversal_of_id" readonly="state != 'draft'"/>
+            <field name="adjustment_type" readonly="id"/>
+            <field name="reversal_of_id" readonly="id"/>
             <field name="reconciliation_id"/>
           </group>
           <group string="Add a New Physical Stock Identity" invisible="state != 'draft' or adjustment_type != 'dual'">
@@ -217,15 +217,15 @@
         <sheet>
           <div class="alert alert-info" role="alert">System agreement does not verify physical inventory. Physical Count Pending means no physical verification has been completed.</div>
           <group>
-            <field name="name"/>
-            <field name="company_id"/>
-            <field name="config_id"/>
+            <field name="name" readonly="id"/>
+            <field name="company_id" readonly="id"/>
+            <field name="config_id" readonly="id"/>
             <field name="product_id"/>
-            <field name="warehouse_id"/>
-            <field name="location_id"/>
-            <field name="lot_id"/>
-            <field name="package_id"/>
-            <field name="assigned_user_id"/>
+            <field name="warehouse_id" readonly="id"/>
+            <field name="location_id" readonly="id"/>
+            <field name="lot_id" readonly="id"/>
+            <field name="package_id" readonly="id"/>
+            <field name="assigned_user_id" readonly="id"/>
             <field name="checked_at"/>
             <field name="checked_by_id"/>
             <field name="snapshot_identifier"/>
@@ -331,8 +331,8 @@
           <div class="alert alert-info" role="alert">Enter independently measured absolute totals. Nominal weight is never actual weight. Independent approval and posting are separate actions.</div>
           <group>
             <field name="name"/>
-            <field name="company_id" readonly="state != 'detected'"/>
-            <field name="config_id" readonly="state != 'detected'"/>
+            <field name="company_id" readonly="id"/>
+            <field name="config_id" readonly="id"/>
             <field name="product_id"/>
             <field name="assigned_user_id" readonly="state != 'detected'"/>
             <field name="reason" readonly="state != 'detected'"/>
@@ -347,7 +347,7 @@
             <field name="snapshot_identifier"/>
             <field name="classification"/>
             <field name="severity"/>
-            <field name="move_line_id" readonly="state != 'detected'"/>
+            <field name="move_line_id" readonly="id"/>
             <field name="picking_id"/>
             <field name="move_id"/>
             <field name="exception_types"/>
