@@ -68,10 +68,11 @@ class StockEngine(models.AbstractModel):
         self.env.invalidate_all()
 
     def _prepare(self, line, config):
-        if line.company_id not in self.env.companies:
+        actor_line = line.sudo(False)
+        if line.company_id not in actor_line.env.companies:
             raise AccessError(_('Catch-weight movement company is not authorized.'))
-        line.check_access('write')
-        if not self.env.su and not self.env.user.has_group('gt_catch_weight_inventory.group_cw_operator'):
+        actor_line.check_access('write')
+        if self.env.uid != 1 and not self.env.user.has_group('gt_catch_weight_inventory.group_cw_operator'):
             raise AccessError(_('Catch-Weight Operator access is required.'))
         if not _MOVE_SCOPE.get():
             raise ValidationError(_('Complete catch-weight lines through their stock move or picking; direct line execution is unsupported.'))
@@ -126,18 +127,18 @@ class StockEngine(models.AbstractModel):
                 loc.company_id and loc.company_id != line.company_id for loc in (source, dest)):
             raise ValidationError(_('Catch-weight locations must belong to the movement company.'))
         for record in (source | dest):
-            record.check_access('read')
+            record.sudo(False).check_access('read')
         lot = line.lot_id
         if line.product_id.tracking and not lot:
             raise ValidationError(_('A final lot or serial identity is required for every measured line.'))
         if lot:
-            lot.check_access('read')
+            lot.sudo(False).check_access('read')
             if lot.product_id != line.product_id or (lot.company_id and lot.company_id != line.company_id):
                 raise ValidationError(_('Invalid lot or serial product/company relationship.'))
         for package, location in ((line.package_id, source), (line.result_package_id, dest)):
             if not package:
                 continue
-            package.check_access('read')
+            package.sudo(False).check_access('read')
             if (package.owner_id or (package.company_id and package.company_id != line.company_id)
                     or package.parent_package_id or package.child_package_ids or package.package_dest_id
                     or any(q.owner_id or q.company_id != line.company_id for q in package.contained_quant_ids if q.quantity)):
