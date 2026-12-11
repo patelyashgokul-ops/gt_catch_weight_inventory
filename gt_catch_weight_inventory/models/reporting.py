@@ -372,7 +372,8 @@ class Dashboard(models.AbstractModel):
             specifications = {
                 'movements': ('gt.cw.ledger', ['transaction_uid', 'transaction_date', 'product_id', 'transaction_type',
                     'location_id', 'location_dest_id', 'lot_id', 'package_id', 'result_package_id', 'piece_quantity',
-                    'weight_kg', 'report_movement_kg', 'report_net_kg', 'signed_weight_delta_kg',
+                    'weight_kg', 'report_movement_pieces', 'report_movement_kg', 'report_net_pieces',
+                    'report_net_kg', 'signed_weight_delta_kg',
                     'signed_piece_delta', 'original_measurement', 'original_uom_id', 'picking_id',
                     'source_reference', 'exception_id', 'user_id']),
                 'variance': ('gt.cw.ledger', ['transaction_date', 'product_id', 'transaction_type', 'piece_quantity',

@@ -261,9 +261,27 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
         self._headless(grouped.id, """
             (async () => {
                 for (let i = 0; i < 150; i++) {
-                    const row = document.querySelector('.o_group_header');
-                    if (row && row.textContent.includes('CW Product') && row.textContent.includes('99')) {
-                        console.log('test successful'); return;
+                    const table = document.querySelector('.o_list_table');
+                    const row = table?.querySelector('.o_group_header');
+                    if (row && row.textContent.includes('CW Product')) {
+                        const headers = [...table.tHead.rows[0].cells];
+                        const aggregate = name => {
+                            const index = headers.findIndex(cell => cell.dataset.name === name);
+                            if (index < 0) return NaN;
+                            let cursor = 0;
+                            for (const cell of row.cells) {
+                                const width = cell.colSpan || 1;
+                                if (index >= cursor && index < cursor + width) {
+                                    return Number(cell.textContent.trim().replaceAll(',', ''));
+                                }
+                                cursor += width;
+                            }
+                            return NaN;
+                        };
+                        if (aggregate('report_net_kg') === 99 && aggregate('report_net_pieces') === 10 &&
+                            aggregate('report_movement_kg') === 0 && aggregate('report_movement_pieces') === 0) {
+                            console.log('test successful'); return;
+                        }
                     }
                     await new Promise(resolve => setTimeout(resolve, 200));
                 }
