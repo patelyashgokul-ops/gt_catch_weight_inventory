@@ -1,6 +1,6 @@
-"""Development integration checks. Public activation/posting gates stay closed.
+"""Public Phase 4 inventory-control integration checks.
 
-These call private server adapters; they do not certify production activation.
+All activation and correction execution uses public production actions.
 """
 import logging
 from unittest.mock import patch
@@ -41,7 +41,7 @@ class TestInventoryExecution(CatchWeightCase):
             opening.line_ids.write({'measured_actual_weight': weight})
         opening.action_submit()
         opening.with_user(self.manager).action_approve()
-        opening.with_user(self.manager)._post_verified()
+        opening.with_user(self.manager).action_post()
         self.assertEqual(self.config.state, 'active')
         return opening
 
@@ -77,7 +77,7 @@ class TestInventoryExecution(CatchWeightCase):
         self.assertEqual(opening.line_ids.ledger_id.transaction_type, 'opening')
         self.assertEqual(opening.line_ids.ledger_id.signed_piece_delta, 100)
         with self.assertRaises(ValidationError):
-            opening.with_user(self.manager)._post_verified()
+            opening.with_user(self.manager).action_post()
         with self.assertRaises(AccessError):
             event.with_user(self.manager).write({'user_id': self.operator.id})
         with self.assertRaises(ValidationError):
@@ -100,10 +100,10 @@ class TestInventoryExecution(CatchWeightCase):
         self.complete(20, 198.5)
         self.complete(30, 294.7, source=self.location, dest=self.customer)
         a = self.adjustment(90, 887)
-        a.with_user(self.manager)._post_verified()
+        a.with_user(self.manager).action_post()
         self.assert_stock(self.location, 90, 887)
         a2 = self.adjustment(88, 867.2, 'dual')
-        a2.with_user(self.manager)._post_verified()
+        a2.with_user(self.manager).action_post()
         self.assert_stock(self.location, 88, 867.2)
         self.complete(20, 197.1, source=self.location, dest=self.target)
         delivery = self.env['stock.move'].search([('product_id', '=', self.product.id), ('location_dest_id', '=', self.customer.id)])
@@ -116,13 +116,13 @@ class TestInventoryExecution(CatchWeightCase):
         self.assertEqual(a.line_ids.ledger_id.signed_weight_delta_kg, -3.3)
         self.assertEqual(a2.line_ids.ledger_id.signed_piece_delta, -2)
         self.assertTrue(a2.line_ids.stock_move_id.is_inventory)
-        _logger.info('P4 PRIVATE INTEGRATION ACTUAL: A 68 PCS / 670.10 KG; B 25 PCS / 246.30 KG; company 93 PCS / 916.40 KG. Public activation remains disabled.')
+        _logger.info('P4 PRODUCTION INTEGRATION ACTUAL: A 68 PCS / 670.10 KG; B 25 PCS / 246.30 KG; company 93 PCS / 916.40 KG. Public production activation verified.')
 
     def test_private_adjustments_signed_deltas_and_zero(self):
         self.activate(10, 100)
         for qty, kg in ((9, 101), (11, 99), (10, 99), (12, 120), (0, 0)):
             request = self.adjustment(qty, kg, 'dual')
-            request.with_user(self.manager)._post_verified()
+            request.with_user(self.manager).action_post()
             self.assert_stock(self.location, qty, kg)
             ledger = request.line_ids.ledger_id
             self.assertEqual(ledger.original_measurement, kg)
@@ -133,14 +133,14 @@ class TestInventoryExecution(CatchWeightCase):
     def test_private_weight_only_compensation_and_no_moves(self):
         self.activate(10, 100)
         correction = self.adjustment(10, 95)
-        correction.with_user(self.manager)._post_verified()
+        correction.with_user(self.manager).action_post()
         self.assertFalse(correction.line_ids.stock_move_id)
         compensation = self.adjustment(10, 100, 'compensating', correction)
-        compensation.with_user(self.manager)._post_verified()
+        compensation.with_user(self.manager).action_post()
         self.assert_stock(self.location, 10, 100)
         self.assertEqual(compensation.line_ids.ledger_id.reversal_of_id, correction.line_ids.ledger_id)
         with self.assertRaises(ValidationError):
-            self.adjustment(10, 100, 'compensating', correction).with_user(self.manager)._post_verified()
+            self.adjustment(10, 100, 'compensating', correction).with_user(self.manager).action_post()
         self.assertFalse(self.env['stock.move'].search([('product_id', '=', self.product.id)]))
 
     def test_private_atomic_adjustment_and_opening_rollback(self):
@@ -149,12 +149,12 @@ class TestInventoryExecution(CatchWeightCase):
         engine = type(self.env['gt.cw.engine'])
         with patch.object(engine, '_create_ledger', side_effect=ValidationError('Injected late failure')):
             with self.assertRaises(ValidationError):
-                request.with_user(self.manager)._post_verified()
+                request.with_user(self.manager).action_post()
         self.assert_stock(self.location, 100, 986.5)
         self.assertEqual(request.state, 'approved')
         self.assertFalse(request.line_ids.stock_move_id)
         self.assertFalse(self.env['stock.move'].search([('product_id', '=', self.product.id)]))
-        request.with_user(self.manager)._post_verified()
+        request.with_user(self.manager).action_post()
         self.assert_stock(self.location, 98, 965.8)
 
     def test_tolerance_exception_single_use_and_changed_measurement(self):
@@ -181,7 +181,7 @@ class TestInventoryExecution(CatchWeightCase):
         with self.assertRaises(ValidationError):
             m2._action_done()
         exception2.action_check_snapshot()
-        self.assertEqual(exception2.state, 'stale')
+        self.assertEqual(exception2.state, 'invalidated')
 
     def test_changed_weight_returns_preserve_original_history(self):
         self.activate(10, 100)
@@ -201,7 +201,7 @@ class TestInventoryExecution(CatchWeightCase):
         self.activate(0, 0)
         unused, receipt, original = self.complete(10, 100)
         correction = self.adjustment(10, 97)
-        correction.with_user(self.manager)._post_verified()
+        correction.with_user(self.manager).action_post()
         unused, vendor, returned = self.operation(10, 97, source=self.location, dest=self.supplier, original=receipt)
         approval = self.exception(returned)
         vendor._action_done()
@@ -235,7 +235,7 @@ class TestInventoryExecution(CatchWeightCase):
         request.line_ids.write({'counted_piece_quantity': 10, 'measured_actual_weight': 99})
         request.action_submit()
         request.with_user(self.manager).action_approve()
-        request.with_user(self.manager)._post_verified()
+        request.with_user(self.manager).action_post()
         self.assert_stock(self.location, 10, 99)
         # Test-only corruption is detected, never concealed by a normal correction.
         self.env.flush_all()
@@ -265,7 +265,7 @@ class TestInventoryExecution(CatchWeightCase):
             return original(service, values)
         with patch.object(engine, '_create_ledger', fail_second):
             with self.assertRaises(ValidationError):
-                opening.with_user(self.manager)._post_verified()
+                opening.with_user(self.manager).action_post()
         self.assertEqual(self.config.state, 'pending')
         self.assertFalse(self.env['gt.cw.balance'].search([('product_id', '=', self.product.id)]))
         self.assertFalse(self.env['gt.cw.ledger'].search([('product_id', '=', self.product.id)]))
@@ -294,5 +294,5 @@ class TestInventoryExecution(CatchWeightCase):
         request = self.adjustment(10, 99)
         self.complete(1, 10)
         with self.assertRaises(ValidationError):
-            request.with_user(self.manager)._post_verified()
+            request.with_user(self.manager).action_post()
         self.assert_stock(self.location, 11, 110)

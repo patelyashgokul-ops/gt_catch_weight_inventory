@@ -4,7 +4,7 @@ from decimal import Decimal
 import json
 
 from odoo import _, fields, models
-from odoo.exceptions import ValidationError
+from odoo.exceptions import AccessError, ValidationError
 
 from .inventory_control import atomic, digest
 from .stock_engine import _MOVE_SCOPE, canonical, completion_scope
@@ -17,9 +17,16 @@ class WeightException(models.Model):
     _description = 'Measured Weight Exception Request'
     _inherit = 'gt.cw.request'
 
-    state = fields.Selection(selection_add=[('consumed', 'Consumed')],
-                             ondelete={'consumed': lambda records: records._deny_consumed_removal()})
-    move_line_id = fields.Many2one('stock.move.line', required=True, check_company=True, ondelete='restrict')
+    state = fields.Selection(selection_add=[('detected', 'Detected'), ('under_review', 'Under Review'),
+        ('invalidated', 'Invalidated'), ('consumed', 'Consumed')], default='detected',
+        ondelete={'detected': 'set draft', 'under_review': 'set submitted', 'invalidated': 'set stale',
+                  'consumed': lambda records: records._deny_consumed_removal()})
+    move_line_id = fields.Many2one('stock.move.line', check_company=True, ondelete='restrict')
+    classification = fields.Selection([('business', 'Reviewable Business Exception'),
+        ('integrity', 'Non-overridable Integrity Failure')], default='business', required=True, readonly=True)
+    severity = fields.Selection([('warning', 'Review Required'), ('critical', 'Integrity Failure')],
+                                default='warning', required=True, readonly=True)
+    reconciliation_id = fields.Many2one('gt.cw.reconciliation', check_company=True, readonly=True, ondelete='restrict')
     picking_id = fields.Many2one(related='move_line_id.picking_id')
     move_id = fields.Many2one(related='move_line_id.move_id')
     actual_weight_kg = fields.Float(readonly=True, digits=(24, 9))
@@ -36,7 +43,34 @@ class WeightException(models.Model):
     def _deny_consumed_removal(self):
         raise ValidationError(_('Consumed exception history cannot be reset or removed.'))
 
+    def _initial_state(self):
+        return 'detected'
+
+    def _editable_states(self):
+        return ('detected',)
+
+    def _review_states(self):
+        return ('submitted', 'under_review')
+
+    def _invalidate_lines(self, lines):
+        for request in self.sudo().search([('move_line_id', 'in', lines.ids),
+                ('state', 'in', ['submitted', 'under_review', 'approved'])]):
+            request._invalidate()
+
+    @atomic
+    def action_review(self):
+        self._authorize(manager=True)
+        self._lock()
+        if self.env.user != self.assigned_user_id or self.state not in ('detected', 'submitted'):
+            raise AccessError(_('Only the assigned manager may start review.'))
+        if self.classification == 'business':
+            self._reviewer()
+            self._validate_snapshot()
+        self._set({'state': 'under_review', 'reviewed_by_id': self.env.uid})
+
     def _current_snapshot(self):
+        if self.classification == 'integrity':
+            return digest([self.reconciliation_id.id, self.reconciliation_id.snapshot_identifier])
         line = self.move_line_id
         if not line or line.company_id != self.company_id or line.product_id != self.product_id:
             raise ValidationError(_('Exception line must match the selected company and product.'))
@@ -48,6 +82,8 @@ class WeightException(models.Model):
             self.reason, self.assigned_user_id.id, self.requested_by_id.id])
 
     def _validate_lines(self):
+        if self.classification != 'business':
+            raise ValidationError(_('Integrity failures cannot be approved or used to override stock validation. Investigate and restore verified system integrity.'))
         line = self.move_line_id
         self._current_snapshot()
         if self.config_id.state != 'active' or line.state in ('done', 'cancel') or line.cw_ledger_id:

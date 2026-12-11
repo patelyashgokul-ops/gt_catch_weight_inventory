@@ -11,6 +11,21 @@ class MetadataFence(models.AbstractModel):
     _name = 'gt.cw.metadata'
     _description = 'Private Stock Identity Metadata Fence'
 
+    def _before_change(self, records):
+        field = {'stock.location': 'location_id', 'stock.lot': 'lot_id',
+                 'stock.package': 'package_id'}.get(records._name)
+        if not field:
+            return []
+        quants = self.env['stock.quant'].sudo().search([(field, 'in', records.ids)])
+        balances = self.env['gt.cw.balance'].sudo().search([(field, 'in', records.ids)])
+        identities = sorted({(r.company_id.id, r.product_id.id) for r in quants | quants.browse()
+                             if r.company_id} | {(r.company_id.id, r.product_id.id) for r in balances})
+        self.env['gt.cw.stock.revision']._acquire(identities)
+        return identities
+
+    def _after_change(self, identities):
+        self.env['gt.cw.stock.revision']._acquire(identities, changed=True)
+
     def _acquire(self, *recordsets):
         allowed = {'product_template', 'uom_uom', 'stock_location', 'stock_lot', 'stock_package'}
         keys = set()

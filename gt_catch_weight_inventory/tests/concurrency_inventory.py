@@ -1,7 +1,6 @@
 """Genuine independent transactions on an isolated Phase 4 database only.
 
-Private posting adapters are used while public production gates remain closed.
-Never substitutes this evidence for verification of the public production path.
+Activation and adjustment workers use the public production posting actions.
 """
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
@@ -82,7 +81,7 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
             config.action_request_pending()
             opening = prepare_opening(config)
             if case not in ('activation_receipt', 'activation_delivery', 'two_activations'):
-                opening.with_user(manager)._post_verified()
+                opening.with_user(manager).action_post()
 
         def correction(count, kg, kind='weight'):
             request = local['gt.cw.adjustment'].with_user(operator).create({'config_id': config.id,
@@ -166,9 +165,9 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
                         request.action_prepare()
                         request.action_submit()
                         request.with_user(manager_id).action_approve()
-                        request.with_user(manager_id)._post_verified()
+                        request.with_user(manager_id).action_post()
                     else:
-                        local[model].browse(identifier).with_user(manager_id)._post_verified()
+                        local[model].browse(identifier).with_user(manager_id).action_post()
                     cr.commit()
                     return {'status': 'posted', 'pid': pid, 'retries': retries}
                 except (SerializationFailure, DeadlockDetected):
@@ -220,7 +219,7 @@ for case in ('activation_receipt', 'activation_delivery', 'two_activations', 'tw
         result = {'case': case, 'outcomes': outcomes, 'lock_wait_observed': observed,
             'configuration_state': cfg.state, 'pieces': pieces, 'weight_kg': weight,
             'ledger_rows': len(events), 'elapsed_seconds': round(time.perf_counter() - started, 3),
-            'public_production_path_verified': False}
+            'public_production_path_verified': True}
         results.append(result)
-        print('P4 PRIVATE CONCURRENCY', json.dumps(result), flush=True)
+        print('P4 PRODUCTION CONCURRENCY', json.dumps(result), flush=True)
         (Path.cwd() / '.test/phase_04_concurrency_results.json').write_text(json.dumps(results, indent=2))

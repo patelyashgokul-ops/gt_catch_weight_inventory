@@ -44,10 +44,9 @@ class TestInventoryControl(CatchWeightCase):
         opening.with_user(self.manager).action_approve()
         self.assertEqual(opening.approved_by_id, self.manager)
         self.assertEqual(sum(self.env['stock.quant'].search([('product_id', '=', self.product.id)]).mapped('quantity')), 100)
-        with self.assertRaises(ValidationError):
-            opening.with_user(self.manager).action_post()
-        self.assertEqual(self.config.state, 'pending')
-        self.assertFalse(self.env['gt.cw.ledger'].search([('product_id', '=', self.product.id)]))
+        opening.with_user(self.manager).action_post()
+        self.assertEqual(self.config.state, 'active')
+        self.assertEqual(len(self.env['gt.cw.ledger'].search([('product_id', '=', self.product.id)])), 2)
 
     def test_zero_opening_review_and_posting_gate(self):
         opening = self.opening()
@@ -55,9 +54,8 @@ class TestInventoryControl(CatchWeightCase):
         opening.action_submit()
         opening.with_user(self.manager).action_approve()
         self.assertEqual(opening.state, 'approved')
-        with self.assertRaises(ValidationError):
-            opening.with_user(self.manager).action_post()
-        self.assertFalse(self.config.activation_date)
+        opening.with_user(self.manager).action_post()
+        self.assertTrue(self.config.activation_date)
 
     def test_opening_stock_round_trip_invalidates(self):
         q = self.stock(10)
@@ -73,8 +71,8 @@ class TestInventoryControl(CatchWeightCase):
         self.assertEqual(opening.state, 'stale')
         self.assertFalse(opening.approved_by_id)
         self.assertEqual(len(opening.activity_ids), 1)
-        with self.assertRaises(ValidationError):
-            opening.action_check_snapshot()
+        opening.action_check_snapshot()
+        self.assertEqual(len(opening.activity_ids), 1)
 
     def test_negative_owner_and_duplicate_identities(self):
         q = self.stock(-1)
