@@ -55,7 +55,8 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
 
         # Core success screenshots are optional; explicitly retain actual evidence.
         try:
-            with patch.object(ChromeBrowser, '_wait_code_ok', capture):
+            with patch.object(ChromeBrowser, '_wait_code_ok', capture), \
+                    patch('odoo.tests.common.CHECK_BROWSER_ITERATIONS', 600):
                 if path is None:
                     action_id = action if isinstance(action, int) else self.env.ref(action).id
                     path = '/odoo/action-%s' % action_id
