@@ -529,6 +529,27 @@ class TestReporting(CatchWeightCase, HttpCase):
             self.assertEqual(len(list(csv.reader(io.StringIO(exported['content'].lstrip('\ufeff'))))), 5001)
             total_pieces += data['pieces']; total_kg += data['known_weight_kg']
             observations.append((company.id, elapsed, queries, export_elapsed, len(exported['content'].encode('utf-8'))))
+            start, before = perf_counter(), self.cr.sql_log_count
+            page = report.get_stock_register({'company_id': company.id}, limit=100)
+            self.assertEqual(page['count'], 500)
+            self.assertEqual(len(page['rows']), 100)
+            _logger.info('RELEASE BENCH stock register: company=%s seconds=%.4f queries=%s rows=100/500',
+                         company.id, perf_counter()-start, self.cr.sql_log_count-before)
+            start, before = perf_counter(), self.cr.sql_log_count
+            filtered = report.get_dashboard({'company_id': company.id, 'movement_type': 'receipt'})
+            self.assertEqual(filtered['variance']['expected_kg'], 49100)
+            _logger.info('RELEASE BENCH receipt filtering/variance: company=%s seconds=%.4f queries=%s events=4910',
+                         company.id, perf_counter()-start, self.cr.sql_log_count-before)
+            config = configs.filtered(lambda c: c.company_id == company)[:1]
+            reconciliation = self.env['gt.cw.reconciliation'].with_user(self.multi_manager).with_context(
+                allowed_company_ids=[c.id for c in companies]).create({
+                    'company_id': company.id, 'config_id': config.id})
+            start, before = perf_counter(), self.cr.sql_log_count
+            reconciliation.action_check()
+            self.assertEqual(len(reconciliation.line_ids), 10)
+            self.assertTrue(all(l.system_status == 'balanced' for l in reconciliation.line_ids))
+            _logger.info('RELEASE BENCH reconciliation: company=%s seconds=%.4f queries=%s identities=10',
+                         company.id, perf_counter()-start, self.cr.sql_log_count-before)
         self.assertEqual(total_pieces, 9640)
         self.assertEqual(total_kg, 96400)
         _logger.info('P5 BENCH actual: 100 products, %s balances, %s ledger events; two authorized companies; 20 serial identities, 30 lot identities, 100 packages; company/dashboard seconds/queries/CSV seconds/bytes: %s',
