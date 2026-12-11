@@ -8,12 +8,15 @@
     'license': 'OPL-1',
     'price': 199.0,
     'currency': 'USD',
-    'summary': 'Advanced measured stock operations; production activation disabled',
-    'description': '''Phase 3 transactional engine for independently measured
+    'summary': 'Inventory control development; production activation disabled',
+    'description': '''Phase 4 inventory-control development extends the measured
+stock engine with opening preparation, reconciliation, independent review,
+weight exceptions and private inventory integration adapters.
+The transactional engine supports independently measured
 receipts, deliveries, internal transfers, lots, serials, packages, strict returns,
 backorders and scrap, with immutable history and protected canonical balances.
-Production activation remains disabled pending measured opening balances,
-reconciliation and exception workflows. Transparent push routes and transit remain unsupported.
+Production activation and adjustment posting remain disabled pending complete
+Phase 4 acceptance and safety verification. Transparent push routes and transit remain unsupported.
 Standard Odoo remains authoritative for pieces, reservations and valuation.''',
     'depends': ['stock', 'mail'],
     'data': ['security/cw_security.xml', 'security/ir.access.csv',
