@@ -1,4 +1,24 @@
 <odoo>
+<record id="view_cw_balance_identity_search" model="ir.ui.view">
+    <field name="name">gt.cw.balance.identity.search</field><field name="model">gt.cw.balance</field>
+    <field name="inherit_id" ref="view_cw_balance_search"/>
+    <field name="arch" type="xml"><xpath expr="//search" position="inside">
+        <field name="location_id"/><field name="lot_id"/><field name="package_id"/>
+        <filter name="by_location" string="Location" context="{'group_by': 'location_id'}"/>
+        <filter name="by_lot" string="Lot / Serial" context="{'group_by': 'lot_id'}"/>
+        <filter name="by_package" string="Package" context="{'group_by': 'package_id'}"/>
+    </xpath></field>
+</record>
+<record id="view_cw_ledger_identity_search" model="ir.ui.view">
+    <field name="name">gt.cw.ledger.identity.search</field><field name="model">gt.cw.ledger</field>
+    <field name="inherit_id" ref="view_cw_ledger_search"/>
+    <field name="arch" type="xml"><xpath expr="//search" position="inside">
+        <field name="location_id"/><field name="location_dest_id"/><field name="lot_id"/>
+        <field name="package_id"/><field name="result_package_id"/>
+        <filter name="by_type" string="Transaction Type" context="{'group_by': 'transaction_type'}"/>
+        <filter name="by_location" string="Source Location" context="{'group_by': 'location_id'}"/>
+    </xpath></field>
+</record>
 <record id="view_cw_ledger_control_form" model="ir.ui.view">
     <field name="name">gt.cw.ledger.inventory.controls</field>
     <field name="model">gt.cw.ledger</field>

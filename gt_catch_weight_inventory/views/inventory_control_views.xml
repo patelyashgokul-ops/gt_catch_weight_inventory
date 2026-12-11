@@ -285,6 +285,11 @@
         <field name="company_id"/>
         <field name="config_id"/>
         <field name="product_id"/>
+        <field name="warehouse_id"/>
+        <field name="location_id"/>
+        <field name="lot_id"/>
+        <field name="package_id"/>
+        <filter name="by_location" string="Location" context="{'group_by': 'location_id'}"/>
         <filter name="by_company" string="Company" context="{'group_by': 'company_id'}"/>
       </search>
     </field>
@@ -384,6 +389,11 @@
         <field name="company_id"/>
         <field name="config_id"/>
         <field name="product_id"/>
+        <field name="source_location_id"/>
+        <field name="destination_location_id"/>
+        <field name="lot_id"/>
+        <field name="source_package_id"/>
+        <field name="picking_id"/>
         <filter name="by_company" string="Company" context="{'group_by': 'company_id'}"/>
         <filter name="pending" string="Pending Approval" domain="[('state', 'in', ['submitted', 'under_review'])]"/>
         <filter name="posted" string="Consumed" domain="[('state', '=', 'consumed')]"/>
