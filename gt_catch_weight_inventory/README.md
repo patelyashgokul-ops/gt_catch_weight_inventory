@@ -19,8 +19,10 @@ manager cannot approve their own request. Select the correct company in Odoo bef
 starting. Access to a menu never substitutes for server permissions.
 
 Under Catch-Weight → Configuration, create a company/product configuration. Use a
-stock-managed product with the exact standard Units UoM. Choose KG or LB for entered
-weight, display rounding and nominal KG per piece. Tolerance bounds are always KG
+stock-managed product with the exact standard Units UoM. Choose KG or LB for product
+display, display rounding and nominal KG per piece. Select the actual measurement's
+Weight Unit explicitly on each operation (the initial input unit is KG); changing
+display settings does not convert an entered number. Tolerance bounds are always KG
 per piece; choose blocking or independent exception approval. One pound is exactly
 0.45359237 KG; internal balances retain nine decimal places. Nominal weight,
 tolerance and identity settings cannot be changed after operational history exists.

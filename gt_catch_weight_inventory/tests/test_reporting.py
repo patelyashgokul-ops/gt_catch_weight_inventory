@@ -58,6 +58,9 @@ class TestReporting(CatchWeightCase, HttpCase):
         data = report.get_dashboard(filters)
         self.assertEqual(data['active_products'], 1)
         self.assertEqual(data['pieces'], 93)
+        self.assertEqual(data['pieces'], sum(self.env['stock.quant'].search([
+            ('company_id', '=', self.company.id), ('product_id', '=', self.product.id),
+            ('location_id.usage', '=', 'internal'), ('owner_id', '=', False)]).mapped('quantity')))
         self.assert_weight(data['known_weight_kg'], 916.4)
         self.assertFalse(data['incomplete'])
         self.assert_weight(data['movements']['receipt']['weight_kg'], 1185)
@@ -66,6 +69,8 @@ class TestReporting(CatchWeightCase, HttpCase):
         self.assert_weight(sum(data['movements'][k]['correction_kg'] for k in ['inventory', 'correction']), -23.1)
         self.assert_weight(data['movements']['internal']['weight_kg'], 197.1)
         self.assertEqual(data['movements']['internal']['net_kg'], 0)
+        self.assertEqual(data['variance']['expected_kg'], 1750)
+        self.assert_weight(data['variance']['actual_kg'], 1726)
         self.assertEqual(sum(r['pieces'] for r in data['rows']), 93)
         self.assert_weight(sum(v['weight_kg'] for v in data['distribution']['warehouse'].values()), 916.4)
         filtered = report.get_dashboard(dict(filters, warehouse_id=self.target_warehouse.id))
@@ -96,6 +101,10 @@ class TestReporting(CatchWeightCase, HttpCase):
         slip = delivery.with_user(self.operator)._cw_delivery_details()
         self.assertEqual(sum(r['pieces'] for r in slip), 30)
         self.assert_weight(sum(r['weight_kg'] for r in slip), 294.7)
+        returned = self.env['gt.cw.ledger'].search([('transaction_type', '=', 'customer_return'),
+            ('product_id', '=', self.product.id)])
+        self.assertFalse(returned.report_complete_return)
+        self.assertEqual(returned.report_original_kg, 294.7)
         _logger.info('P5 ACTUAL: company 93 PCS / 916.40 KG; receipts 1185 KG; delivery 294.70 KG; returns 49.20 KG; corrections -23.10 KG; internal net 0 KG')
 
     def test_p5_empty_missing_orphan_reserved_and_csv_text(self):
@@ -141,6 +150,26 @@ class TestReporting(CatchWeightCase, HttpCase):
         self.cr.execute('UPDATE gt_cw_config SET nominal_weight_per_piece=999 WHERE id=%s', [self.config.id])
         self.env.invalidate_all()
         self.assertEqual(report.get_dashboard()['variance'], variance)
+
+    def test_p5_mixed_kg_lb_canonical_aggregation(self):
+        self.activate(0, 0)
+        self.complete(1, 10)
+        self.product = self.normal_product
+        self.config = self.configs.create(self.config_values(display_weight_uom_id=self.lb.id,
+            nominal_weight_per_piece=0.45359237))
+        self.config.action_request_pending()
+        self.activate(0, 0)
+        unused, move, line = self.operation(1, None)
+        line.with_user(self.operator).write({'cw_actual_weight': 1, 'cw_weight_uom_id': self.lb.id})
+        move._action_done()
+        self.assertEqual(line.cw_ledger_id.original_uom_id, self.lb)
+        self.assertEqual(line.cw_ledger_id.original_measurement, 1)
+        data = self.report().get_dashboard()
+        self.assertEqual(data['pieces'], 2)
+        self.assert_weight(data['known_weight_kg'], 10.45359237)
+        self.assert_weight(data['movements']['receipt']['weight_kg'], 10.45359237)
+        pounds = self.report().get_dashboard({'unit': 'lb'})
+        self.assertAlmostEqual(pounds['known_weight_kg'] * pounds['factor'], 10 / 0.45359237 + 1)
 
     def test_p5_actionable_queues_and_snapshot_exception_counts(self):
         self.config.write({'tolerance_enabled': True, 'minimum_weight_per_piece': 9,
