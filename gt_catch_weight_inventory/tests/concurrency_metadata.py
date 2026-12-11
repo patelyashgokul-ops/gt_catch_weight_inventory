@@ -160,7 +160,12 @@ for case in ('unit_before_first_config', 'product_before_config', 'opening_locat
         pieces = sum(local['stock.quant'].search([('product_id', '=', identifiers['product']),
             ('location_id.usage', '=', 'internal')]).mapped('quantity'))
         weight = sum(balances.mapped('weight_kg'))
-        assert observed and any(o['retries'] for o in outcomes), (case, outcomes)
+        assert observed, (case, outcomes)
+        # A business guard can reject the lock holder and roll its MVCC write
+        # back. The waiter then needs no retry because no committed version
+        # changed. Competing committed writes still force full-tx retries.
+        if not any(o['retries'] for o in outcomes):
+            assert any(o['status'] == 'rejected' for o in outcomes), (case, outcomes)
         assert any(o['status'] == 'committed' for o in outcomes), (case, outcomes)
         if cfg.state == 'active':
             cfg._validate_configuration()
