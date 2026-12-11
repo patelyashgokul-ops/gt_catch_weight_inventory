@@ -230,11 +230,11 @@ class ControlRequest(models.AbstractModel):
             return
         self._set({'state': 'invalidated' if self._name == 'gt.cw.exception' else 'stale',
                    'approved_by_id': False, 'approved_at': False})
-        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Snapshot invalidated. Fresh measurements and independent review are required.'))
+        self.with_context(mail_activity_automation_skip=False).activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Snapshot invalidated. Fresh measurements and independent review are required.'))
         reviewer = self.assigned_user_id
         if (reviewer.active and self.company_id in reviewer.company_ids
                 and reviewer.has_group('gt_catch_weight_inventory.group_cw_manager')):
-            self.activity_schedule('mail.mail_activity_data_todo', user_id=reviewer.id,
+            self.with_context(mail_activity_automation_skip=False).activity_schedule('mail.mail_activity_data_todo', user_id=reviewer.id,
                                    summary=_('Inventory snapshot invalidated'))
 
     @api.model_create_multi
@@ -329,7 +329,7 @@ class ControlRequest(models.AbstractModel):
             raise ValidationError(_('Provide a meaningful business reason (at least 10 characters).'))
         self._validate_lines()
         self._set({'snapshot_identifier': self._current_snapshot(), 'state': 'submitted'})
-        self.activity_schedule('mail.mail_activity_data_todo', user_id=self.assigned_user_id.id,
+        self.with_context(mail_activity_automation_skip=False).activity_schedule('mail.mail_activity_data_todo', user_id=self.assigned_user_id.id,
                                summary=_('Review inventory request'))
 
     @atomic
@@ -343,7 +343,7 @@ class ControlRequest(models.AbstractModel):
         self._validate_lines()
         self._set({'state': 'approved', 'reviewed_by_id': self.env.uid,
                    'approved_by_id': self.env.uid, 'approved_at': fields.Datetime.now()})
-        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Approved; posting is a separate operation.'))
+        self.with_context(mail_activity_automation_skip=False).activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Approved; posting is a separate operation.'))
 
     @atomic
     def action_reject(self):
@@ -353,7 +353,7 @@ class ControlRequest(models.AbstractModel):
         if self.state not in self._review_states() or self.env.user != self.assigned_user_id or not self.rejection_reason:
             raise ValidationError(_('A submitted request, assigned reviewer and rejection reason are required.'))
         self._set({'state': 'rejected', 'reviewed_by_id': self.env.uid})
-        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=self.rejection_reason)
+        self.with_context(mail_activity_automation_skip=False).activity_feedback(['mail.mail_activity_data_todo'], feedback=self.rejection_reason)
 
     @atomic
     def action_cancel(self):
@@ -364,7 +364,7 @@ class ControlRequest(models.AbstractModel):
         if self.env.user != self.requested_by_id:
             self._authorize(manager=True)
         self._set({'state': 'cancelled'})
-        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Cancelled.'))
+        self.with_context(mail_activity_automation_skip=False).activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Cancelled.'))
 
 
 class Opening(models.Model):
@@ -695,7 +695,7 @@ class Reconciliation(models.Model):
                     'measured_actual_weight': observed.measured_actual_weight, 'weight_uom_id': observed.weight_uom_id.id,
                     'measurement_note': _('Physical count recorded by %s on %s', observed.counted_by_id.display_name, observed.counted_at)})
         super(Reconciliation, self).write({'state': 'correction_pending'})
-        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Physical correction prepared; independent approval and posting are still required.'))
+        self.with_context(mail_activity_automation_skip=False).activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Physical correction prepared; independent approval and posting are still required.'))
         return {'type': 'ir.actions.act_window', 'name': _('Inventory Adjustment'),
                 'res_model': 'gt.cw.adjustment', 'res_id': request.id, 'view_mode': 'form'}
 
@@ -708,7 +708,7 @@ class Reconciliation(models.Model):
             raise ValidationError(_('Only a current balanced system with matching independent physical counts can be resolved without correction.'))
         super(Reconciliation, self).write({'state': 'resolved', 'resolved_by_id': self.env.uid,
                                          'resolved_at': fields.Datetime.now()})
-        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('System and independent physical observations match.'))
+        self.with_context(mail_activity_automation_skip=False).activity_feedback(['mail.mail_activity_data_todo'], feedback=_('System and independent physical observations match.'))
         return True
 
     @atomic
@@ -794,7 +794,7 @@ class Reconciliation(models.Model):
             if (not reviewer or not reviewer.active or self.company_id not in reviewer.company_ids
                     or not reviewer.has_group('gt_catch_weight_inventory.group_cw_manager')):
                 raise ValidationError(_('Select an active company Catch-Weight Manager for discrepancy investigation.'))
-            self.activity_schedule('mail.mail_activity_data_todo', user_id=reviewer.id,
+            self.with_context(mail_activity_automation_skip=False).activity_schedule('mail.mail_activity_data_todo', user_id=reviewer.id,
                                    summary=_('Investigate stock integrity discrepancy'))
             exception = self.env['gt.cw.exception'].create({'company_id': self.company_id.id,
                 'config_id': self.config_id.id, 'assigned_user_id': reviewer.id,

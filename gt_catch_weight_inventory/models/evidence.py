@@ -47,8 +47,10 @@ class InventoryEvidence(models.Model):
                 parent = self._cw_parent(model, identifier, 'write', editable=True)
                 if value.get('public') or value.get('access_token'):
                     raise AccessError(_('Controlled inventory evidence cannot be publicly shared.'))
+                if value.get('type') == 'url' or value.get('url'):
+                    raise AccessError(_('Attach the actual evidence file; a mutable external URL cannot be sealed as inventory evidence.'))
                 value.update(res_model=model, res_id=identifier, company_id=parent.company_id.id,
-                             public=False, access_token=False)
+                             public=False, access_token=False, res_field=False, type='binary', url=False)
         return super().create(values)
 
     @atomic
@@ -62,9 +64,14 @@ class InventoryEvidence(models.Model):
                     or ('res_id' in vals and vals['res_id'] != identifier)
                     or ('company_id' in vals and vals['company_id'] != parent.company_id.id)):
                 raise AccessError(_('Inventory evidence cannot be rebound to a different record or company.'))
-        if vals.get('res_model') in REQUESTS and vals.get('res_id'):
-            self._cw_parent(vals['res_model'], vals['res_id'], 'write', editable=True)
-            vals = dict(vals, public=False, access_token=False)
+        for attachment in self:
+            model = vals.get('res_model', attachment.res_model)
+            identifier = vals.get('res_id', attachment.res_id)
+            if model in REQUESTS and identifier:
+                parent = self._cw_parent(model, identifier, 'write', editable=True)
+                if vals.get('type', attachment.type) == 'url' or vals.get('url', attachment.url):
+                    raise AccessError(_('Inventory evidence must contain the actual file, not an external URL.'))
+                vals = dict(vals, public=False, access_token=False, res_field=False, company_id=parent.company_id.id)
         return super().write(vals)
 
     def unlink(self):

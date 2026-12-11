@@ -45,7 +45,9 @@ class TestPhase4Valuation(TestInventoryExecution):
         self.assertEqual(self.env['account.move'].search_count([('company_id', '=', self.company.id)]), financial_before)
         dual = self.adjustment(98, 965.8, 'dual')
         dual.with_user(self.manager).action_post()
-        move = dual.line_ids.stock_move_id
+        # Posting keeps the warehouse actor's standard accounting permissions.
+        # Inspect journal entries as the separately authorized test administrator.
+        move = dual.line_ids.stock_move_id.with_env(self.env)
         self.assertEqual(move.value, -20)
         self.assertEqual(move.account_move_id.state, 'posted')
         lines = move.account_move_id.line_ids
