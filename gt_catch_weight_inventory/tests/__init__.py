@@ -9,3 +9,4 @@ from . import test_phase4_valuation
 from . import test_reporting
 from . import test_reporting_browser
 from . import test_release
+from . import test_release_browser
