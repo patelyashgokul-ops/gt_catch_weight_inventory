@@ -593,7 +593,7 @@ class StockMoveLine(models.Model):
 
     def _action_reset_to_progress(self):
         if self.filtered(lambda l: l.cw_enabled or l.cw_ledger_id):
-            raise ValidationError(_('Catch-weight stock reversal requires a future compensating workflow.'))
+            raise ValidationError(_('Reversing completed catch-weight lines is unsupported. Use an eligible measured return or a new independently approved inventory adjustment.'))
         return super()._action_reset_to_progress()
 
 
@@ -625,7 +625,7 @@ class StockMove(models.Model):
 
     def _action_cancel(self):
         if self.move_line_ids.cw_ledger_id:
-            raise ValidationError(_('Posted catch-weight movements require a future compensating operation.'))
+            raise ValidationError(_('Posted catch-weight movements cannot be cancelled. Use an eligible measured return or a new independently approved inventory adjustment.'))
         return super()._action_cancel()
 
     def _action_done(self, cancel_backorder=False):

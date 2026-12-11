@@ -103,3 +103,21 @@ class TestReleaseBrowser(CatchWeightCase, HttpCase):
             self._capture(label, 'gt_catch_weight_inventory.action_cw_report_' + action, 'Weight' if action == 'variance' else 'Correction')
         self.assert_stock(self.location, 68, 670.1)
         self.assert_stock(self.target, 25, 246.3)
+
+    def test_release_local_static_listing_desktop_and_narrow(self):
+        for size in ('1440x1000', '390x844'):
+            self.browser_size = size
+            self._headless(None, """
+                (async () => {
+                    for (let i = 0; i < 100; i++) {
+                        if ([...document.images].every(img => img.complete && img.naturalWidth > 0)) break;
+                        if (i === 99) throw new Error('Listing image failed to load');
+                        await new Promise(resolve => setTimeout(resolve, 200));
+                    }
+                    if (document.querySelectorAll('h1').length !== 1) throw new Error('Listing heading hierarchy missing');
+                    if (!document.body.innerText.includes('Track Every Piece. Know Its Actual Weight.')) throw new Error('Listing content missing');
+                    if (document.documentElement.scrollWidth > innerWidth + 1) throw new Error('Local listing overflows viewport');
+                    if (document.querySelector('script[src],link[rel=stylesheet],iframe')) throw new Error('Unexpected external listing dependency');
+                    console.log('test successful');
+                })();
+            """, path='/gt_catch_weight_inventory/static/description/index.html')

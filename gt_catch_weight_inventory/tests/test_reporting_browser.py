@@ -30,7 +30,7 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
         self.config = self.configs.create(self.config_values())
         self.config.action_request_pending()
 
-    def _headless(self, action, code, user=None):
+    def _headless(self, action, code, user=None, path=None):
         user = user or self.auditor
         user.write({'password': user.login})
         original = ChromeBrowser._wait_code_ok
@@ -54,8 +54,10 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
         # Core success screenshots are optional; explicitly retain actual evidence.
         try:
             with patch.object(ChromeBrowser, '_wait_code_ok', capture):
-                action_id = action if isinstance(action, int) else self.env.ref(action).id
-                self.browser_js('/odoo/action-%s' % action_id, code,
+                if path is None:
+                    action_id = action if isinstance(action, int) else self.env.ref(action).id
+                    path = '/odoo/action-%s' % action_id
+                self.browser_js(path, code,
                                 login=user.login, timeout=120, watch=False, debug=False)
         except psutil.NoSuchProcess:
             if not completed:

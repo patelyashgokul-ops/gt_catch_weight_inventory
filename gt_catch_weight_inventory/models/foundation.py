@@ -105,7 +105,7 @@ class CatchWeightLedger(models.Model):
     _order = 'transaction_date desc, id desc'
 
     transaction_uid = fields.Char(required=True, default=lambda self: str(uuid.uuid4()), copy=False, index=True)
-    event_key = fields.Char(required=True, copy=False, index=True, help='Future engine-generated idempotency key, unique per posting event.')
+    event_key = fields.Char(required=True, copy=False, index=True, help='Engine-generated idempotency key, unique per posting event.')
     location_id = fields.Many2one('stock.location', required=True, check_company=True, ondelete='restrict', index=True)
     location_dest_id = fields.Many2one('stock.location', required=True, check_company=True, ondelete='restrict', index=True)
     package_id = fields.Many2one('stock.package', check_company=True, ondelete='restrict', index=True)
