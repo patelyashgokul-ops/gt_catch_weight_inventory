@@ -235,3 +235,7 @@ class AdjustmentExecution(models.Model):
         self.env['gt.cw.inventory']._discover(self.config_id)
         self._set({'state': 'posted', 'posted_by_id': self.env.uid, 'posted_at': fields.Datetime.now()})
         self.env['gt.cw.stock.revision']._acquire([(self.company_id.id, self.product_id.id)], changed=True)
+        if self.reconciliation_id:
+            from .inventory_control import Reconciliation
+            super(Reconciliation, self.reconciliation_id).write({'state': 'resolved',
+                'resolved_by_id': self.env.uid, 'resolved_at': fields.Datetime.now()})

@@ -79,7 +79,7 @@ class WeightException(models.Model):
         return digest([line._cw_fingerprint(), cfg.id, str(cfg.write_date), cfg.nominal_weight_per_piece,
             cfg.minimum_weight_per_piece, cfg.maximum_weight_per_piece, cfg.tolerance_enabled, cfg.tolerance_policy,
             self.env['gt.cw.stock.revision']._version(self.company_id, self.product_id),
-            self.reason, self.assigned_user_id.id, self.requested_by_id.id])
+            self.reason, self.assigned_user_id.id, self.requested_by_id.id, self._evidence_signature()])
 
     def _validate_lines(self):
         if self.classification != 'business':

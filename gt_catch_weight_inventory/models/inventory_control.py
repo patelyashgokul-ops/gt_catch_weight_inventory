@@ -242,6 +242,7 @@ class ControlRequest(models.AbstractModel):
     def create(self, vals_list):
         allowed = {'company_id', 'config_id', 'assigned_user_id', 'reason', 'notes', 'measurement_date',
                    'adjustment_type', 'reversal_of_id', 'move_line_id'}
+        allowed |= {'reconciliation_id'}
         for original in vals_list:
             if set(original) - allowed:
                 raise AccessError(_('Request audit, snapshot and state fields are server controlled.'))
@@ -288,7 +289,14 @@ class ControlRequest(models.AbstractModel):
         stock, signature = self.env['gt.cw.inventory']._snapshot(self.config_id)
         return digest([signature, self.line_ids._proposal(), self.reason, self.requested_by_id.id,
                        self.assigned_user_id.id, str(self.measurement_date), self._name,
-                       self.adjustment_type if self._name == 'gt.cw.adjustment' else 'opening'])
+                       self.adjustment_type if self._name == 'gt.cw.adjustment' else 'opening',
+                       self._evidence_signature(),
+                       self.reversal_of_id.id if 'reversal_of_id' in self._fields else False,
+                       self.reconciliation_id.id if 'reconciliation_id' in self._fields else False])
+
+    def _evidence_signature(self):
+        attachments = self.env['ir.attachment'].search([('res_model', '=', self._name), ('res_id', '=', self.id)], order='id')
+        return [(a.id, a.checksum, a.name) for a in attachments]
 
     def _validate_snapshot(self):
         if self.snapshot_identifier != self._current_snapshot():
@@ -502,7 +510,47 @@ class Adjustment(models.Model):
                                        ('compensating', 'Compensating Correction')], default='weight', required=True)
     line_ids = fields.One2many('gt.cw.control.line', 'adjustment_id', readonly=True)
     reversal_of_id = fields.Many2one('gt.cw.adjustment', check_company=True, ondelete='restrict')
+    reconciliation_id = fields.Many2one('gt.cw.reconciliation', check_company=True, ondelete='restrict')
+    new_location_id = fields.Many2one('stock.location', check_company=True,
+        domain="[('company_id', '=', company_id), ('usage', '=', 'internal')]")
+    new_lot_id = fields.Many2one('stock.lot', check_company=True, domain="[('product_id', '=', product_id)]")
+    new_package_id = fields.Many2one('stock.package', check_company=True)
     _posted_compensation_unique = models.UniqueIndex("(reversal_of_id) WHERE state='posted' AND reversal_of_id IS NOT NULL")
+
+    def write(self, values):
+        helpers = {'new_location_id', 'new_lot_id', 'new_package_id'}
+        if set(values) <= helpers:
+            self._authorize()
+            if any(r.state != 'draft' for r in self):
+                raise ValidationError(_('New count identities can only be selected in draft.'))
+            return self._set(values)
+        return super().write(values)
+
+    def action_add_selected_identity(self):
+        self.ensure_one()
+        self.action_add_identity(self.new_location_id.id, self.new_lot_id.id, self.new_package_id.id)
+        self._set({'new_location_id': False, 'new_lot_id': False, 'new_package_id': False})
+
+    @atomic
+    def action_compensate(self):
+        self.ensure_one()
+        self._authorize()
+        self._lock()
+        if self.state != 'posted' or self.adjustment_type != 'weight':
+            raise ValidationError(_('Only a posted weight-only correction can be compensated.'))
+        if self.search_count([('reversal_of_id', '=', self.id), ('state', '=', 'posted')]):
+            raise ValidationError(_('This correction already has a posted compensation.'))
+        reviewer = self.env['res.users'].search([('active', '=', True),
+            ('company_ids', 'in', self.company_id.ids), ('id', '!=', self.env.uid)]).filtered(
+                lambda u: u.has_group('gt_catch_weight_inventory.group_cw_manager'))[:1]
+        if not reviewer:
+            raise ValidationError(_('Configure an independent company manager before requesting compensation.'))
+        request = self.create({'company_id': self.company_id.id, 'config_id': self.config_id.id,
+            'adjustment_type': 'compensating', 'reversal_of_id': self.id, 'assigned_user_id': reviewer.id,
+            'reason': _('Independently verify physical stock to compensate correction %s', self.name)})
+        request.action_prepare()
+        return {'type': 'ir.actions.act_window', 'name': _('Compensating Correction'),
+                'res_model': self._name, 'res_id': request.id, 'view_mode': 'form'}
 
     @atomic
     def action_add_identity(self, location_id, lot_id=False, package_id=False):
@@ -604,6 +652,64 @@ class Reconciliation(models.Model):
     snapshot_identifier = fields.Char(readonly=True)
     stock_revision = fields.Integer(readonly=True)
     notes = fields.Text()
+    state = fields.Selection([('draft', 'Draft'), ('investigated', 'Investigated'),
+        ('correction_pending', 'Pending Correction'), ('resolved', 'Resolved')], default='draft', readonly=True, required=True)
+    adjustment_ids = fields.One2many('gt.cw.adjustment', 'reconciliation_id', readonly=True)
+    exception_ids = fields.One2many('gt.cw.exception', 'reconciliation_id', readonly=True)
+    resolved_by_id = fields.Many2one('res.users', readonly=True)
+    resolved_at = fields.Datetime(readonly=True)
+
+    def _authorize(self):
+        self.ensure_one()
+        self.check_access('write')
+        if (not self.env.user.has_group('gt_catch_weight_inventory.group_cw_supervisor')
+                or self.company_id not in self.env.companies):
+            raise AccessError(_('A company-authorized supervisor must investigate reconciliation.'))
+
+    @atomic
+    def action_create_adjustment(self):
+        self._authorize()
+        self.env['gt.cw.inventory']._lock(self.config_id)
+        if (self.state != 'investigated' or not self.line_ids
+                or any(l.system_status != 'balanced' for l in self.line_ids)):
+            raise ValidationError(_('Resolve system integrity failures before a physical adjustment.'))
+        if (self.stock_revision != self.env['gt.cw.stock.revision']._version(self.company_id, self.product_id)
+                or any(not l.counted_at or l.physical_status == 'stale' for l in self.line_ids)):
+            raise ValidationError(_('A complete current physical count is required. Refresh stale observations.'))
+        reviewer = self.assigned_user_id
+        if not reviewer or reviewer == self.env.user:
+            reviewer = self.env['res.users'].search([('active', '=', True),
+                ('company_ids', 'in', self.company_id.ids), ('id', '!=', self.env.uid)]).filtered(
+                lambda u: u.has_group('gt_catch_weight_inventory.group_cw_manager'))[:1]
+        if not reviewer:
+            raise ValidationError(_('Configure an independent company manager to review physical corrections.'))
+        request = self.env['gt.cw.adjustment'].create({'company_id': self.company_id.id,
+            'config_id': self.config_id.id, 'reconciliation_id': self.id, 'assigned_user_id': reviewer.id,
+            'adjustment_type': 'dual', 'reason': _('Physical inventory reconciliation %s', self.name)})
+        request.action_prepare()
+        observations = {(l.location_id.id, l.lot_id.id or False, l.package_id.id or False): l for l in self.line_ids}
+        for line in request.line_ids:
+            observed = observations.get(line._key())
+            if observed:
+                line.write({'counted_piece_quantity': observed.counted_piece_quantity,
+                    'measured_actual_weight': observed.measured_actual_weight, 'weight_uom_id': observed.weight_uom_id.id,
+                    'measurement_note': _('Physical count recorded by %s on %s', observed.counted_by_id.display_name, observed.counted_at)})
+        super(Reconciliation, self).write({'state': 'correction_pending'})
+        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Physical correction prepared; independent approval and posting are still required.'))
+        return {'type': 'ir.actions.act_window', 'name': _('Inventory Adjustment'),
+                'res_model': 'gt.cw.adjustment', 'res_id': request.id, 'view_mode': 'form'}
+
+    @atomic
+    def action_resolve(self):
+        self._authorize()
+        self.env['gt.cw.inventory']._lock(self.config_id)
+        if (self.state != 'investigated' or any(l.system_status != 'balanced' or l.physical_status != 'matched'
+                for l in self.line_ids) or self.stock_revision != self.env['gt.cw.stock.revision']._version(self.company_id, self.product_id)):
+            raise ValidationError(_('Only a current balanced system with matching independent physical counts can be resolved without correction.'))
+        super(Reconciliation, self).write({'state': 'resolved', 'resolved_by_id': self.env.uid,
+                                         'resolved_at': fields.Datetime.now()})
+        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('System and independent physical observations match.'))
+        return True
 
     @atomic
     def action_check(self):
@@ -640,6 +746,7 @@ class Reconciliation(models.Model):
                 duplicates.add(key)
             by_key[key] = by_key.get(key, 0) + b.weight_kg
         history = service._history(self.config_id)
+        events = self.env['gt.cw.ledger'].search(domain)
         for key in sorted(set(stock) | set(by_key) | set(history)):
             location = self.env['stock.location'].browse(key[0])
             if ((self.location_id and key[0] != self.location_id.id)
@@ -649,6 +756,12 @@ class Reconciliation(models.Model):
                 continue
             pieces, weight = stock.get(key, 0), by_key.get(key, 0)
             hp, hw = history.get(key, (0, canonical(0)))
+            relevant = events.filtered(lambda e: e.lot_id.id == (key[1] or False) and (
+                (e.location_id.id == key[0] and e.package_id.id == (key[2] or False))
+                or (e.location_dest_id.id == key[0] and e.result_package_id.id == (key[2] or False))))
+            previous = self.env['gt.cw.reconciliation.line'].search(domain + [
+                ('location_id', '=', key[0]), ('lot_id', '=', key[1]), ('package_id', '=', key[2]),
+                ('reconciliation_id.checked_at', '!=', False)], order='id desc', limit=1)
             status = ('unsupported' if key in unsupported or key in duplicates else
                       'negative' if key in negative else
                       'missing_weight' if pieces > 0 and not weight else
@@ -659,6 +772,8 @@ class Reconciliation(models.Model):
                 'company_id': self.company_id.id, 'product_id': self.product_id.id, 'location_id': key[0],
                 'lot_id': key[1], 'package_id': key[2], 'standard_piece_quantity': pieces,
                 'balance_weight_kg': weight, 'ledger_piece_quantity': hp, 'ledger_weight_kg': float(hw),
+                'last_movement_date': max(relevant.mapped('transaction_date')) if relevant else False,
+                'last_reconciliation_date': previous.reconciliation_id.checked_at,
                 'system_status': status})
         if any(l.system_status != 'balanced' for l in self.line_ids):
             reviewer = self.assigned_user_id
@@ -671,7 +786,14 @@ class Reconciliation(models.Model):
                 raise ValidationError(_('Select an active company Catch-Weight Manager for discrepancy investigation.'))
             self.activity_schedule('mail.mail_activity_data_todo', user_id=reviewer.id,
                                    summary=_('Investigate stock integrity discrepancy'))
+            exception = self.env['gt.cw.exception'].create({'company_id': self.company_id.id,
+                'config_id': self.config_id.id, 'assigned_user_id': reviewer.id,
+                'reason': _('Non-overridable system integrity discrepancy in %s', self.name)})
+            exception._set({'classification': 'integrity', 'severity': 'critical',
+                'exception_types': 'stock_integrity', 'reconciliation_id': self.id,
+                'snapshot_payload': json.dumps([(l.id, l.system_status) for l in self.line_ids])})
         super(Reconciliation, self).write({'checked_at': fields.Datetime.now(), 'checked_by_id': self.env.uid,
+            'state': 'investigated',
             'stock_revision': self.env['gt.cw.stock.revision']._version(self.company_id, self.product_id),
             'snapshot_identifier': digest([str(stock), str(by_key), str(history)])})
         return True
@@ -712,6 +834,8 @@ class ReconciliationLine(models.Model):
     balance_weight_kg = fields.Float(digits=(24, 9))
     ledger_piece_quantity = fields.Float(digits=(24, 9))
     ledger_weight_kg = fields.Float(digits=(24, 9))
+    last_movement_date = fields.Datetime(readonly=True)
+    last_reconciliation_date = fields.Datetime(readonly=True)
     system_status = fields.Selection([('balanced', 'System Balanced'), ('missing_weight', 'Missing Weight Balance'),
         ('missing_stock', 'Missing Standard Stock'), ('piece_mismatch', 'Piece History Mismatch'),
         ('weight_mismatch', 'Weight Ledger Mismatch'), ('negative', 'Negative Stock Detected'),
