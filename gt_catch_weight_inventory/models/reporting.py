@@ -252,9 +252,11 @@ class Dashboard(models.AbstractModel):
             'lot_id', 'package_id', 'result_package_id', 'picking_id', 'exception_id'])
         # Aggregate in PostgreSQL under ORM ACLs/rules, never fetch complete history.
         grouped = ledger._read_group(domain, ['transaction_type'],
-            ['piece_quantity:sum', 'weight_kg:sum', 'signed_weight_delta_kg:sum', 'report_net_kg:sum', '__count'])
-        movements = {kind: dict(pieces=pieces, weight_kg=kg, correction_kg=delta, net_kg=net, count=count)
-                     for kind, pieces, kg, delta, net, count in grouped}
+            ['report_movement_pieces:sum', 'report_movement_kg:sum', 'signed_weight_delta_kg:sum',
+             'report_net_kg:sum', 'report_net_pieces:sum', '__count'])
+        movements = {kind: dict(pieces=pieces, weight_kg=kg, correction_kg=delta, net_kg=net,
+                                net_pieces=net_pieces, count=count)
+                     for kind, pieces, kg, delta, net, net_pieces, count in grouped}
         variance_domain = domain + [('transaction_type', 'in', COMPARABLE)]
         expected, actual = ledger._read_group(variance_domain, [], ['expected_weight_kg:sum', 'weight_kg:sum'])[0]
         negative = ledger._read_group(variance_domain + [('variance_weight_kg', '<', 0)], [],
