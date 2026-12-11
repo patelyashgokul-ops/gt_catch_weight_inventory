@@ -1,6 +1,7 @@
 """Read-only reporting over authoritative ORM records; no posting shortcuts."""
 import csv
 import io
+from collections.abc import Mapping
 from datetime import datetime, time, timedelta
 
 import pytz
@@ -26,6 +27,8 @@ class Dashboard(models.AbstractModel):
 
     def _filters(self, filters=None):
         self._authorize()
+        if filters is not None and not isinstance(filters, Mapping):
+            raise ValidationError(_('Report filters must be an object.'))
         filters = dict(filters or {})
         allowed = {'company_id', 'warehouse_id', 'location_id', 'product_id', 'category_id',
                    'lot_id', 'package_id', 'movement_type', 'date_from', 'date_to', 'unit', 'identity_kind', 'sort'}
