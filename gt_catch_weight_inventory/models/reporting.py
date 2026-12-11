@@ -208,6 +208,9 @@ class Dashboard(models.AbstractModel):
                 average_kg=kg / qty if qty and kg is not None else None, expected_kg=expected,
                 difference_kg=kg-expected if kg is not None else None, status=status,
                 balance_id=balance.id if balance else False,
+                unresolved_discrepancy=bool(status != 'current_balance' or (observation
+                    and observation.reconciliation_id.state != 'resolved'
+                    and observation.physical_status in ('piece_difference', 'weight_difference'))),
                 last_physical_count=fields.Datetime.to_string(observation.counted_at) if observation else False,
                 reconciliation_status=observation.physical_status if observation else 'not_physically_verified',
                 last_movement=fields.Datetime.to_string(balance.last_movement_date) if balance else False))
@@ -295,7 +298,7 @@ class Dashboard(models.AbstractModel):
                                        'result_package_id', 'picking_id'])
         distribution = {}
         for row in rows:
-            for dimension in ('product', 'warehouse', 'location'):
+            for dimension in ('product', 'warehouse', 'location', 'package'):
                 label = row[dimension]
                 identifier = row[dimension + '_id']
                 bucket = distribution.setdefault(dimension, {}).setdefault(str(identifier),
@@ -307,7 +310,7 @@ class Dashboard(models.AbstractModel):
             factor=factor, active_products=len(configs), pieces=sum(r['pieces'] for r in rows),
             known_weight_kg=sum(r['weight_kg'] or 0 for r in rows),
             incomplete=any(r['status'] != 'current_balance' for r in rows),
-            discrepancies=sum(r['status'] != 'current_balance' for r in rows),
+            discrepancies=sum(r['unresolved_discrepancy'] for r in rows),
             pending_exceptions=self.env['gt.cw.exception'].search_count(exception_domain),
             pending_corrections=self.env['gt.cw.adjustment'].search_count(adjustment_domain),
             pending_openings=self.env['gt.cw.opening'].search_count(opening_domain), stale_approvals=stale_approvals,
@@ -405,6 +408,31 @@ class DeliverySlip(models.Model):
         self.env['gt.cw.dashboard']._relation_access(events, ['product_id', 'lot_id', 'package_id', 'result_package_id'])
         return [dict(product=e.product_id.display_name, pieces=e.piece_quantity, weight_kg=e.weight_kg,
                      lot=e.lot_name_snapshot or '', package=e.source_package_snapshot or '') for e in events]
+
+
+class ExceptionReviewReporting(models.Model):
+    _inherit = 'gt.cw.exception'
+
+    report_age_days = fields.Float('Request Age (Days)', compute='_review_guidance', aggregator=False)
+    report_next_action = fields.Char('Next Action', compute='_review_guidance')
+
+    @api.depends('state', 'create_date', 'classification')
+    def _review_guidance(self):
+        for request in self:
+            request.report_age_days = max(0, (fields.Datetime.now() - request.create_date).total_seconds() / 86400) if request.create_date else 0
+            if request.classification == 'integrity':
+                request.report_next_action = _('Investigate integrity; approval cannot override this failure.')
+            else:
+                request.report_next_action = {
+                    'detected': _('Measure and submit for independent review.'),
+                    'submitted': _('Assigned manager reviews the exact snapshot.'),
+                    'under_review': _('Assigned manager approves or rejects.'),
+                    'approved': _('Validate the matching stock operation; approval is single use.'),
+                    'invalidated': _('Capture a fresh measurement and request independent review.'),
+                    'consumed': _('Posted evidence; open the linked immutable ledger.'),
+                    'rejected': _('Decision retained for audit; remeasure before a new request.'),
+                    'cancelled': _('Cancelled; no stock was posted by this approval.'),
+                }.get(request.state, _('Open the original request for its secured workflow.'))
 
 
 class LedgerReporting(models.Model):
