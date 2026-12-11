@@ -12,6 +12,7 @@ from odoo.tests import tagged
 
 from .common import CatchWeightCase
 from .test_inventory_execution import TestInventoryExecution
+from ..models.foundation import ProtectedWeightRecord
 
 _logger = logging.getLogger(__name__)
 
@@ -188,3 +189,43 @@ class TestReporting(CatchWeightCase):
         destination.mkdir(exist_ok=True)
         (destination / 'delivery.pdf').write_bytes(pdf)
         _logger.info('P5 PDF actual: %s bytes, %.3f seconds', len(pdf), perf_counter()-start)
+
+    def test_p5_large_isolated_reporting_fixture(self):
+        """Synthetic read benchmark, rolled back; public posting tested separately."""
+        products = self.env['product.product'].create([{'name': 'P5 benchmark %03d' % i,
+            'type': 'consu', 'is_storable': True, 'uom_id': self.unit.id} for i in range(100)])
+        locations = self.env['stock.location'].create([{'name': 'P5 benchmark location %02d' % i,
+            'usage': 'internal', 'company_id': self.company.id, 'location_id': self.warehouse.view_location_id.id}
+            for i in range(10)])
+        configs = self.configs.create([self.config_values(product_id=p.id) for p in products])
+        self.env['stock.quant'].create([{'product_id': p.id, 'location_id': location.id, 'quantity': 10}
+                                       for p in products for location in locations])
+        # Trusted fixture construction cannot be invoked from production RPC.
+        balances = super(ProtectedWeightRecord, self.env['gt.cw.balance']).create([
+            {'company_id': self.company.id, 'product_id': p.id, 'location_id': location.id, 'weight_kg': 100}
+            for p in products for location in locations])
+        events = super(ProtectedWeightRecord, self.env['gt.cw.ledger']).create([
+            {'company_id': self.company.id, 'product_id': p.id, 'location_id': self.supplier.id,
+             'location_dest_id': location.id, 'event_key': 'P5-BENCH-%s-%s-%s' % (p.id, location.id, i),
+             'transaction_type': 'receipt', 'piece_quantity': 1, 'weight_kg': 10, 'original_measurement': 10,
+             'original_uom_id': self.kg.id, 'nominal_weight_kg': 10, 'expected_weight_kg': 10,
+             'user_id': self.operator.id}
+            for p in products for location in locations for i in range(10)])
+        self.env.flush_all()
+        self.cr.execute("UPDATE gt_cw_config SET state='active' WHERE id=ANY(%s)", [configs.ids])
+        self.env.invalidate_all()
+        before = self.cr.sql_log_count
+        start = perf_counter()
+        data = self.report().get_dashboard()
+        elapsed, queries = perf_counter()-start, self.cr.sql_log_count-before
+        self.assertEqual(data['active_products'], 100)
+        self.assertEqual(data['row_count'], 1000)
+        self.assertEqual(data['pieces'], 10000)
+        self.assertEqual(data['known_weight_kg'], 100000)
+        self.assertEqual(data['movements']['receipt']['count'], 10000)
+        start = perf_counter()
+        exported = self.report().export_csv('movements')
+        export_elapsed = perf_counter()-start
+        self.assertEqual(len(list(csv.reader(io.StringIO(exported['content'].lstrip('\ufeff'))))), 10001)
+        _logger.info('P5 BENCH actual: 100 products, %s balances, %s ledger events; dashboard %.3fs / %s queries; CSV %.3fs / %s bytes',
+                     len(balances), len(events), elapsed, queries, export_elapsed, len(exported['content'].encode('utf-8')))
