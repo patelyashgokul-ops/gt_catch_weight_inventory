@@ -104,6 +104,12 @@ grouping, pivot and graph views. Total absolute variance retains offsetting posi
 and negative differences. The dashboard's weighted percentage divides total signed
 variance by total expected KG; individual percentages are not added or averaged.
 Opening and correction events are excluded from ordinary movement variance.
+Raw ledger pieces, weights and nominal-per-piece values are evidence snapshots;
+inventory controls may record an absolute final count or weight. They are not
+summed in grouped reports. Use Movement Pieces/Volume for executed stock flow,
+Net Company Pieces/Change for signed inventory effects, and Comparable Expected/
+Variance for ordinary movement comparisons. Original snapshots remain available
+in optional columns and the immutable ledger form.
 Internal movement volume is distinct from zero company net change. Correction
 ledger measurements can be absolute final totals; use signed correction differences
 or Net Company Change for inventory effects. A weight variance is not a financial loss.
