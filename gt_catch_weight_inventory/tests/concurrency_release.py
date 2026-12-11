@@ -1,4 +1,4 @@
-"""Genuine independent transactions on an isolated Phase 4 database only.
+"""Genuine independent transactions on an isolated release database only.
 
 Activation and adjustment workers use the public production posting actions.
 """
@@ -64,7 +64,7 @@ for case in ('activation_receipt', 'activation_delivery', 'activation_context_qu
         wh = local['stock.warehouse'].search([('company_id', '=', company_id)], limit=1)
         location = wh.lot_stock_id
         supplier, customer = local.ref('stock.stock_location_suppliers'), local.ref('stock.stock_location_customers')
-        qty = 100 if case in ('activation_delivery', 'two_corrections', 'dual_delivery', 'deliveries', 'internal_transfers', 'opposite_transfers', 'weight_delivery', 'compensations', 'adjustment_receipt') else 20 if case == 'changed_returns' else 0
+        qty = 100 if case in ('activation_delivery', 'two_corrections', 'dual_delivery', 'deliveries', 'internal_transfers', 'opposite_transfers', 'weight_delivery', 'compensations', 'adjustment_receipt') else 20 if case == 'changed_returns' else 10 if case == 'receipts' else 0
         if qty:
             local['stock.quant'].create({'product_id': product.id, 'location_id': location.id, 'quantity': qty})
 
@@ -174,8 +174,7 @@ for case in ('activation_receipt', 'activation_delivery', 'activation_context_qu
         elif case == 'compensations':
             original = correction(100, 995)
             original.with_user(manager).action_post()
-            request = correction(100, 1000, 'compensating', original)
-            tasks = [('gt.cw.adjustment', request.id)] * 2
+            tasks = [('gt.cw.adjustment', correction(100, 1000, 'compensating', original).id) for i in range(2)]
         else:
             move, line = operation(local, product, 10, None, supplier, location)
             tasks = [('new_configuration', product.id), ('stock.move', move.id)]
@@ -279,8 +278,10 @@ for case in ('activation_receipt', 'activation_delivery', 'activation_context_qu
             assert sum(o['status'] == 'posted' for o in outcomes) == 1, (case, outcomes)
         if case in ('receipts', 'first_receipts', 'internal_transfers', 'opposite_transfers'):
             assert sum(o['status'] == 'posted' for o in outcomes) == 2, (case, outcomes)
-        if case in ('receipts', 'first_receipts'):
+        if case == 'first_receipts':
             assert pieces == 20 and weight == 200 and len(balances) == 1 and len(events) == 2
+        if case == 'receipts':
+            assert pieces == 30 and weight == 300 and len(balances) == 1 and len(events) == 3
         if case in ('deliveries', 'lot_deliveries', 'vendor_delivery'):
             assert pieces == 40 and weight == 400
         if case == 'compensations':

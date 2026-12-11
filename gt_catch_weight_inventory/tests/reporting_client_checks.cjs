@@ -10,7 +10,7 @@ const sandbox = {
     onWillStart: () => {}, onWillDestroy: () => {},
     useService: name => services[name],
     registry: {category: () => ({add: (name, component) => { Dashboard = component; }})},
-    URL, Blob, setTimeout,
+    URL, Blob, setTimeout, _t: value => value,
 };
 const source = fs.readFileSync(path.join(__dirname, '../static/src/reporting/dashboard.js'), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace('export class', 'class');

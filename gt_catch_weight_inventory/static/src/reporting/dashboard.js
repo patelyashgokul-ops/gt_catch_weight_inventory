@@ -2,6 +2,7 @@ import { Component, onWillStart, onWillDestroy, proxy, useProps } from "@odoo/ow
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
 import { standardActionServiceProps } from "@web/webclient/actions/action_plugin";
+import { _t } from "@web/core/l10n/translation";
 
 export class CatchWeightDashboard extends Component {
     static template = "gt_catch_weight_inventory.Dashboard";
@@ -40,7 +41,7 @@ export class CatchWeightDashboard extends Component {
             }
         } catch (error) {
             if (this.alive && generation === this.generation) {
-                this.state.error = error.data?.message || error.message || "Report could not be loaded.";
+                this.state.error = error.data?.message || error.message || _t("Report could not be loaded.");
             }
         } finally {
             if (this.alive && generation === this.generation) { this.state.loading = false; }
@@ -65,8 +66,8 @@ export class CatchWeightDashboard extends Component {
     }
     showDiscrepancies() { this.state.filters.discrepancies_only = true; return this.load(); }
     changeExport(event) { this.state.exportReport = event.target.value; }
-    number(value) { return value === null || value === undefined ? "Unknown" : value.toLocaleString(undefined, {maximumFractionDigits: 2}); }
-    weight(value) { return value === null || value === undefined ? "Unknown" : this.number(value * this.state.data.factor); }
+    number(value) { return value === null || value === undefined ? _t("Unknown") : value.toLocaleString(undefined, {maximumFractionDigits: 2}); }
+    weight(value) { return value === null || value === undefined ? _t("Unknown") : this.number(value * this.state.data.factor); }
     open(key) { return this.action.doAction(this.state.data.actions[key]); }
     openLedger(id) { return this.action.doAction({ type: "ir.actions.act_window", res_model: "gt.cw.ledger", res_id: id, views: [[false, "form"]] }); }
     async page(delta) {
