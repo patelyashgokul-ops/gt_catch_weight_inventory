@@ -101,6 +101,9 @@ class InventoryExecution(models.AbstractModel):
             balance_before_kg=float(before), balance_after_kg=line.measured_weight_kg,
             nominal_weight_kg=line.config_id.nominal_weight_per_piece,
             move_id=stock_move.id if stock_move else False)
+        if line.adjustment_id.reversal_of_id:
+            old = line.adjustment_id.reversal_of_id.line_ids.filtered(lambda l: l._key() == line._key())
+            values['reversal_of_id'] = old.ledger_id.id
         ledger = self.env['gt.cw.engine']._create_ledger(values)
         super(ProtectedWeightRecord, balance.sudo()).write({'weight_kg': line.measured_weight_kg,
             'last_ledger_id': ledger.id, 'last_movement_date': ledger.transaction_date,
@@ -221,4 +224,5 @@ class AdjustmentExecution(models.Model):
                 if sum(self.env['stock.quant'].search(domain).mapped('quantity')) != line.counted_piece_quantity:
                     raise ValidationError(_('Standard inventory result differs from the approved count.'))
             self.env['gt.cw.inventory.execution']._post_weight(line, 'inventory' if self.adjustment_type == 'dual' else 'correction', move)
+        self.env['gt.cw.stock.revision']._acquire([(self.company_id.id, self.product_id.id)], changed=True)
         self._set({'state': 'posted', 'posted_by_id': self.env.uid, 'posted_at': fields.Datetime.now()})

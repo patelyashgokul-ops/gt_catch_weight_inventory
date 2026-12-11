@@ -1,6 +1,7 @@
 """Independent, single-use approval of exact movement business exceptions."""
 from contextvars import ContextVar
 from decimal import Decimal
+import json
 
 from odoo import _, fields, models
 from odoo.exceptions import ValidationError
@@ -21,24 +22,16 @@ class WeightException(models.Model):
     move_line_id = fields.Many2one('stock.move.line', required=True, check_company=True, ondelete='restrict')
     picking_id = fields.Many2one(related='move_line_id.picking_id')
     move_id = fields.Many2one(related='move_line_id.move_id')
-    actual_weight_kg = fields.Float(related='move_line_id.cw_actual_weight_kg', digits=(24, 9))
-    expected_weight_kg = fields.Float(compute='_metrics', digits=(24, 9))
-    minimum_weight_kg = fields.Float(compute='_metrics', digits=(24, 9))
-    maximum_weight_kg = fields.Float(compute='_metrics', digits=(24, 9))
-    variance_kg = fields.Float(compute='_metrics', digits=(24, 9))
+    actual_weight_kg = fields.Float(readonly=True, digits=(24, 9))
+    expected_weight_kg = fields.Float(readonly=True, digits=(24, 9))
+    minimum_weight_kg = fields.Float(readonly=True, digits=(24, 9))
+    maximum_weight_kg = fields.Float(readonly=True, digits=(24, 9))
+    variance_kg = fields.Float(readonly=True, digits=(24, 9))
     exception_types = fields.Char(readonly=True)
     approval_reason = fields.Text(related='reason')
     snapshot_payload = fields.Text(readonly=True)
     consumed_at = fields.Datetime(readonly=True, copy=False)
     consumed_ledger_id = fields.Many2one('gt.cw.ledger', readonly=True, check_company=True, ondelete='restrict')
-
-    def _metrics(self):
-        for request in self:
-            qty, cfg = request.move_line_id.quantity_product_uom, request.config_id
-            request.expected_weight_kg = float(canonical(qty * cfg.nominal_weight_per_piece))
-            request.minimum_weight_kg = float(canonical(qty * cfg.minimum_weight_per_piece))
-            request.maximum_weight_kg = float(canonical(qty * cfg.maximum_weight_per_piece))
-            request.variance_kg = request.actual_weight_kg - request.expected_weight_kg
 
     def _current_snapshot(self):
         line = self.move_line_id
@@ -74,7 +67,19 @@ class WeightException(models.Model):
             _REVIEW.reset(token)
         if not detected:
             raise ValidationError(_('No reviewable weight discrepancy was detected for this exact measurement.'))
-        self._set({'exception_types': ', '.join(sorted(detected))})
+        qty, cfg = line.quantity_product_uom, self.config_id
+        self._set({'exception_types': ', '.join(sorted(detected)), 'actual_weight_kg': line.cw_actual_weight_kg,
+            'expected_weight_kg': float(canonical(qty * cfg.nominal_weight_per_piece)),
+            'minimum_weight_kg': float(canonical(qty * cfg.minimum_weight_per_piece)),
+            'maximum_weight_kg': float(canonical(qty * cfg.maximum_weight_per_piece)),
+            'variance_kg': float(canonical(line.cw_actual_weight_kg - qty * cfg.nominal_weight_per_piece)),
+            'snapshot_payload': json.dumps({'fingerprint': line._cw_fingerprint(), 'company': self.company_id.id,
+                'product': self.product_id.id, 'pieces': qty, 'actual_kg': line.cw_actual_weight_kg,
+                'original_measurement': line.cw_actual_weight, 'unit': line.cw_weight_uom_id.id,
+                'source': line.location_id.id, 'destination': line.location_dest_id.id,
+                'lot': line.lot_id.id, 'package': line.package_id.id, 'result_package': line.result_package_id.id,
+                'original_event': line.cw_original_ledger_id.id, 'reason': self.reason,
+                'requester': self.requested_by_id.id, 'reviewer': self.assigned_user_id.id}, sort_keys=True)})
 
     def _require(self, line, config, kind):
         review = _REVIEW.get()
@@ -100,9 +105,6 @@ class WeightException(models.Model):
                     raise ValidationError(_('Exception approval was already consumed.'))
                 request._set({'state': 'consumed', 'consumed_at': fields.Datetime.now(),
                               'consumed_ledger_id': ledger.id})
-                from .foundation import ProtectedWeightRecord
-                # Store on ledger at initial creation instead: immutable ledgers
-                # are never amended after they have been posted.
 
 
 class ExceptionLedger(models.Model):
