@@ -2,6 +2,7 @@
 import csv
 import io
 import logging
+import secrets
 from pathlib import Path
 from time import perf_counter
 
@@ -359,13 +360,14 @@ class TestReporting(CatchWeightCase, HttpCase):
         self.complete(10, 99)
         delivery, move, line = self.complete(3, 29.7, source=self.location, dest=self.customer, demand=5)
         start = perf_counter()
-        self.operator.write({'password': 'p5-isolated-test-password'})
+        password = secrets.token_urlsafe(24)
+        self.operator.write({'password': password})
         reports = self.env['ir.actions.report'].with_user(self.operator)
         # Use the isolated Odoo HTTP test server for real CSS/font/image requests,
         # with the same authenticated actor as the report. Never use port 8069.
         self.env['ir.config_parameter'].set_str('report.url', self.base_url())
         with MockRequest(reports.env) as request:
-            request.session = self.authenticate(self.operator.login, 'p5-isolated-test-password')
+            request.session = self.authenticate(self.operator.login, password)
             pdf, kind = reports.with_context(force_report_rendering=True)._render_qweb_pdf(
                 'stock.action_report_delivery', delivery.ids)
         self.assertTrue(pdf.startswith(b'%PDF'), 'Must generate actual PDF, not test-mode HTML fallback')
@@ -432,11 +434,12 @@ class TestReporting(CatchWeightCase, HttpCase):
         self.assert_weight(sum(row['weight_kg'] for row in details), 70)
         self.assertEqual({row['lot'] for row in details}, {lot.name for p, lot, package, qty, kg in identities})
         self.assertTrue(all(row['package'] for row in details))
-        self.operator.write({'password': 'p5-isolated-test-password'})
+        password = secrets.token_urlsafe(24)
+        self.operator.write({'password': password})
         reports = self.env['ir.actions.report'].with_user(self.operator)
         self.env['ir.config_parameter'].set_str('report.url', self.base_url())
         with MockRequest(reports.env) as request:
-            request.session = self.authenticate(self.operator.login, 'p5-isolated-test-password')
+            request.session = self.authenticate(self.operator.login, password)
             pdf, kind = reports.with_context(force_report_rendering=True)._render_qweb_pdf(
                 'stock.action_report_delivery', picking.ids)
         self.assertTrue(pdf.startswith(b'%PDF'))
