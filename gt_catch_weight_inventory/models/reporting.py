@@ -139,6 +139,7 @@ class Dashboard(models.AbstractModel):
             ('company_id', '=', f['company_id']), ('state', '=', 'active'), ('active', '=', True)])
         products = configs.product_id
         products.check_access('read')
+        products.categ_id.check_access('read')
         domain = self._base(f) + [('product_id', 'in', products.ids), ('location_id', 'in', self._locations(f).ids)]
         groups = self.env['stock.quant']._read_group(domain + [('owner_id', '=', False)], IDENTITY,
                                                      ['quantity:sum', 'reserved_quantity:sum'])
@@ -181,9 +182,12 @@ class Dashboard(models.AbstractModel):
                 difference_kg=kg-expected if kg is not None else None, status=status,
                 balance_id=balance.id if balance else False,
                 last_movement=fields.Datetime.to_string(balance.last_movement_date) if balance else False))
+        category_products = products
+        if f.get('category_id'):
+            category_products = self.env['product.product'].search([
+                ('id', 'in', products.ids), ('categ_id', 'child_of', f['category_id'])])
         return rows, configs.filtered(lambda c: (not f.get('product_id') or c.product_id.id == f['product_id'])
-            and (not f.get('category_id') or c.product_id in self.env['product.product'].search([
-                ('id', 'in', products.ids), ('categ_id', 'child_of', f['category_id'])])) )
+                                      and c.product_id in category_products)
 
     def _action(self, model, domain):
         return {'type': 'ir.actions.act_window', 'name': _('Catch-Weight Report'), 'res_model': model,
@@ -208,6 +212,7 @@ class Dashboard(models.AbstractModel):
                                       ['variance_weight_kg:sum', '__count'])[0]
         positive = ledger._read_group(variance_domain + [('variance_weight_kg', '>', 0)], [],
                                       ['variance_weight_kg:sum', '__count'])[0]
+        approved_exceptions = ledger.search_count(variance_domain + [('exception_id', '!=', False)])
         work = [('company_id', '=', f['company_id'])]
         if f.get('product_id'):
             work.append(('product_id', '=', f['product_id']))
@@ -242,6 +247,9 @@ class Dashboard(models.AbstractModel):
         for model, scoped in [('gt.cw.exception', exception_domain), ('gt.cw.adjustment', adjustment_domain),
                               ('gt.cw.opening', opening_domain)]:
             self._aggregate_access(model, scoped, ['product_id'])
+        stale_date = fields.Datetime.now() - timedelta(days=7)
+        stale_approvals = self.env['gt.cw.exception'].search_count(exception_domain + [('create_date', '<', stale_date)])
+        stale_approvals += self.env['gt.cw.adjustment'].search_count(adjustment_domain + [('create_date', '<', stale_date)])
         actions = {'products': self._action('gt.cw.config', [('id', 'in', configs.ids)]),
                    'exceptions': self._action('gt.cw.exception', exception_domain),
                    'corrections': self._action('gt.cw.adjustment', adjustment_domain),
@@ -265,10 +273,10 @@ class Dashboard(models.AbstractModel):
             discrepancies=sum(r['status'] != 'current_balance' for r in rows),
             pending_exceptions=self.env['gt.cw.exception'].search_count(exception_domain),
             pending_corrections=self.env['gt.cw.adjustment'].search_count(adjustment_domain),
-            pending_openings=self.env['gt.cw.opening'].search_count(opening_domain),
+            pending_openings=self.env['gt.cw.opening'].search_count(opening_domain), stale_approvals=stale_approvals,
             movements=movements, variance=dict(expected_kg=expected, actual_kg=actual, net_kg=actual-expected,
                 absolute_kg=positive[0]-negative[0], percent=(actual-expected)/expected*100 if expected else None,
-                underweight=negative[1], overweight=positive[1]), distribution=distribution,
+                underweight=negative[1], overweight=positive[1], approved_exceptions=approved_exceptions), distribution=distribution,
             rows=rows[:100], row_count=len(rows), actions=actions,
             recent=[dict(id=e.id, reference=e.source_reference or e.transaction_uid, product=e.product_id.display_name,
                          kind=e.transaction_type, pieces=e.piece_quantity, weight_kg=e.weight_kg) for e in recent])
@@ -300,7 +308,9 @@ class Dashboard(models.AbstractModel):
                     'system_piece_quantity', 'counted_piece_quantity', 'piece_difference', 'system_weight_kg',
                     'measured_weight_kg', 'weight_difference_kg', 'ledger_id']),
                 'returns': ('gt.cw.ledger', ['transaction_date', 'product_id', 'original_ledger_id', 'picking_id',
-                    'piece_quantity', 'weight_kg', 'cumulative_returned_pieces', 'cumulative_returned_weight_kg']),
+                    'piece_quantity', 'weight_kg', 'report_original_pieces', 'report_original_kg',
+                    'cumulative_returned_pieces', 'cumulative_returned_weight_kg', 'report_remaining_pieces',
+                    'report_complete_return', 'report_return_difference_kg']),
                 'reconciliation': ('gt.cw.reconciliation.line', ['reconciliation_id', 'product_id', 'location_id',
                     'lot_id', 'package_id', 'standard_piece_quantity', 'ledger_piece_quantity', 'balance_weight_kg',
                     'ledger_weight_kg', 'system_status', 'physical_status', 'counted_at', 'counted_by_id',
@@ -367,6 +377,24 @@ class LedgerReporting(models.Model):
     report_warehouse_id = fields.Many2one(related='location_id.warehouse_id', store=True, string='Source Warehouse')
     report_destination_warehouse_id = fields.Many2one(related='location_dest_id.warehouse_id', store=True,
                                                      string='Destination Warehouse')
+    report_original_pieces = fields.Float('Original Eligible Pieces', compute='_return_report', compute_sudo=False)
+    report_original_kg = fields.Float('Original Actual Weight (KG)', compute='_return_report', compute_sudo=False)
+    report_remaining_pieces = fields.Float('Remaining Eligible Pieces at Posting', compute='_return_report', compute_sudo=False)
+    report_complete_return = fields.Boolean('Complete Original Event Returned', compute='_return_report', compute_sudo=False)
+    report_return_difference_kg = fields.Float('Complete Return Difference (KG)', compute='_return_report',
+        compute_sudo=False, aggregator=False, help='Applicable only when Complete Original Event Returned is checked. Partial item weights are unknown.')
+
+    @api.depends('original_ledger_id', 'cumulative_returned_pieces', 'cumulative_returned_weight_kg')
+    def _return_report(self):
+        self.mapped('original_ledger_id').check_access('read')
+        for event in self:
+            original = event.original_ledger_id
+            event.report_original_pieces = original.piece_quantity
+            event.report_original_kg = original.weight_kg
+            event.report_remaining_pieces = original.piece_quantity - event.cumulative_returned_pieces if original else 0
+            complete = bool(original and event.cumulative_returned_pieces == original.piece_quantity)
+            event.report_complete_return = complete
+            event.report_return_difference_kg = event.cumulative_returned_weight_kg - original.weight_kg if complete else 0
 
     @api.depends('transaction_type', 'weight_kg', 'signed_weight_delta_kg', 'location_id.usage',
                  'location_dest_id.usage', 'expected_weight_kg', 'variance_weight_kg')

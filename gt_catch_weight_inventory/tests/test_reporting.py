@@ -1,0 +1,190 @@
+"""Phase 5 reporting contracts through real stock workflows and secured ORM."""
+import csv
+import io
+import logging
+from pathlib import Path
+from time import perf_counter
+
+from lxml import etree
+from odoo import Command
+from odoo.exceptions import AccessError, ValidationError
+from odoo.tests import tagged
+
+from .common import CatchWeightCase
+from .test_inventory_execution import TestInventoryExecution
+
+_logger = logging.getLogger(__name__)
+
+
+@tagged('post_install', '-at_install', 'gt_cw_phase5')
+class TestReporting(CatchWeightCase):
+    # Reuse fixture helpers, without inheriting and re-running all Phase 4 tests.
+    def setUp(self):
+        super().setUp()
+        self.supplier = self.env.ref('stock.stock_location_suppliers')
+        self.customer = self.env.ref('stock.stock_location_customers')
+        self.target_warehouse = self.env['stock.warehouse'].create({'name': 'Phase 5 Warehouse B',
+            'code': 'P5B', 'company_id': self.company.id})
+        self.target = self.target_warehouse.lot_stock_id
+        self.config = self.configs.create(self.config_values())
+        self.config.action_request_pending()
+    activate = TestInventoryExecution.activate
+    adjustment = TestInventoryExecution.adjustment
+    operation = TestInventoryExecution.operation
+    complete = TestInventoryExecution.complete
+    stock = TestInventoryExecution.stock
+    assert_stock = TestInventoryExecution.assert_stock
+
+    def report(self, user=None):
+        return self.env['gt.cw.dashboard'].with_user(user or self.auditor).with_context(
+            allowed_company_ids=self.company.ids)
+
+    def test_p5_integrated_lifecycle_reports_and_csv(self):
+        self.activate(0, 0)
+        self.complete(100, 986.5)
+        self.complete(20, 198.5)
+        delivery, move, line = self.complete(30, 294.7, source=self.location, dest=self.customer)
+        self.adjustment(90, 887).with_user(self.manager).action_post()
+        self.adjustment(88, 867.2, 'dual').with_user(self.manager).action_post()
+        self.complete(20, 197.1, source=self.location, dest=self.target)
+        self.complete(5, 49.2, source=self.customer, dest=self.target, original=move)
+        report = self.report()
+        filters = {'product_id': self.product.id}
+        data = report.get_dashboard(filters)
+        self.assertEqual(data['active_products'], 1)
+        self.assertEqual(data['pieces'], 93)
+        self.assert_weight(data['known_weight_kg'], 916.4)
+        self.assertFalse(data['incomplete'])
+        self.assert_weight(data['movements']['receipt']['weight_kg'], 1185)
+        self.assert_weight(data['movements']['delivery']['weight_kg'], 294.7)
+        self.assert_weight(data['movements']['customer_return']['weight_kg'], 49.2)
+        self.assert_weight(sum(data['movements'][k]['correction_kg'] for k in ['inventory', 'correction']), -23.1)
+        self.assert_weight(data['movements']['internal']['weight_kg'], 197.1)
+        self.assertEqual(data['movements']['internal']['net_kg'], 0)
+        self.assertEqual(sum(r['pieces'] for r in data['rows']), 93)
+        self.assert_weight(sum(v['weight_kg'] for v in data['distribution']['warehouse'].values()), 916.4)
+        filtered = report.get_dashboard(dict(filters, warehouse_id=self.target_warehouse.id))
+        self.assertEqual(filtered['pieces'], 25)
+        self.assert_weight(filtered['known_weight_kg'], 246.3)
+        dated = report.get_dashboard(dict(filters, date_from='2000-01-01', date_to='2000-01-31'))
+        self.assertFalse(dated['movements'])
+        self.assertEqual(dated['pieces'], 93)
+        self.assertIn('Current', dated['current_label'])
+        lb = report.get_dashboard(dict(filters, unit='lb'))
+        self.assert_weight(lb['known_weight_kg'], 916.4)
+        self.assertAlmostEqual(lb['factor'] * 0.45359237, 1)
+        for key, action in data['actions'].items():
+            count = self.env[action['res_model']].with_user(self.auditor).search_count(action['domain'])
+            expected = {'products': 1, 'exceptions': data['pending_exceptions'],
+                        'corrections': data['pending_corrections'], 'openings': data['pending_openings'],
+                        'movements': 7}[key]
+            self.assertEqual(count, expected)
+        for kind in ['stock', 'movements', 'variance', 'corrections', 'returns', 'reconciliation', 'exceptions']:
+            exported = report.export_csv(kind, filters)
+            self.assertTrue(exported['content'].startswith('\ufeff'))
+            parsed = list(csv.reader(io.StringIO(exported['content'].lstrip('\ufeff'))))
+            self.assertTrue(parsed[0])
+            if kind == 'stock':
+                self.assertEqual(len(parsed), 3)
+                self.assert_weight(sum(float(r[parsed[0].index('Weight Kg')]) for r in parsed[1:]), 916.4)
+        # Subsequent returns do not rewrite the completed original delivery.
+        slip = delivery.with_user(self.operator)._cw_delivery_details()
+        self.assertEqual(sum(r['pieces'] for r in slip), 30)
+        self.assert_weight(sum(r['weight_kg'] for r in slip), 294.7)
+        _logger.info('P5 ACTUAL: company 93 PCS / 916.40 KG; receipts 1185 KG; delivery 294.70 KG; returns 49.20 KG; corrections -23.10 KG; internal net 0 KG')
+
+    def test_p5_empty_missing_orphan_reserved_and_csv_text(self):
+        self.assertEqual(self.report().get_dashboard()['active_products'], 0)
+        self.assertFalse(self.report().get_dashboard()['rows'])
+        self.activate(10, 100)
+        report = self.report()
+        row = report.get_stock_register()['rows'][0]
+        self.assertEqual(row['average_kg'], 10)
+        self.assertEqual(row['unreserved'], row['pieces'] - row['reserved'])
+        self.product.write({'name': '=HYPERLINK("malicious")'})
+        self.assertIn("'=HYPERLINK", report.export_csv('stock')['content'])
+        # Isolated corruption fixtures: reporting must retain both unmatched sides.
+        self.env['gt.cw.balance'].flush_model()
+        self.cr.execute('DELETE FROM gt_cw_balance WHERE product_id=%s', [self.product.id])
+        self.env.invalidate_all()
+        data = report.get_dashboard()
+        self.assertTrue(data['incomplete'])
+        self.assertEqual(data['discrepancies'], 1)
+        self.assertIsNone(data['rows'][0]['weight_kg'])
+
+    def test_p5_snapshot_variance_and_weighted_aggregation(self):
+        self.activate(0, 0)
+        self.complete(10, 90)
+        self.complete(10, 110)
+        self.complete(20, 210)
+        report = self.report()
+        variance = report.get_dashboard()['variance']
+        self.assertEqual(variance['expected_kg'], 400)
+        self.assertEqual(variance['actual_kg'], 410)
+        self.assertEqual(variance['net_kg'], 10)
+        self.assertEqual(variance['absolute_kg'], 30)
+        self.assertEqual(variance['percent'], 2.5)
+        self.assertEqual(variance['underweight'], 1)
+        self.assertEqual(variance['overweight'], 2)
+        self.cr.execute('UPDATE gt_cw_config SET nominal_weight_per_piece=999 WHERE id=%s', [self.config.id])
+        self.env.invalidate_all()
+        self.assertEqual(report.get_dashboard()['variance'], variance)
+
+    def test_p5_reporting_filters_security_and_readonly(self):
+        self.activate(10, 100)
+        report = self.report()
+        for filters in [{'company_id': self.other_company.id}, {'warehouse_id': self.other_warehouse.id},
+                        {'location_id': self.other_location.id}, {'company_id': True}]:
+            with self.assertRaises(AccessError):
+                report.get_dashboard(filters)
+            with self.assertRaises(AccessError):
+                report.export_csv('stock', filters)
+        for filters in [{'domain': []}, {'unit': 'ounces'}, {'date_from': 'invalid'},
+                        {'movement_type': 'fake'}, {'date_from': '2026-12-31', 'date_to': '2026-01-01'}]:
+            with self.assertRaises(ValidationError):
+                report.get_dashboard(filters)
+        with self.assertRaises(AccessError):
+            self.report(self.outsider).get_dashboard()
+        with self.assertRaises(ValidationError):
+            report.get_stock_register(limit=10001)
+        with self.assertRaises(AccessError):
+            self.env['gt.cw.balance'].with_user(self.auditor).search([]).write({'weight_kg': 1})
+        # An independent related-product rule must stop aggregate disclosure.
+        rule = self.env['ir.rule'].create({'name': 'P5 deny product', 'model_id': self.env['ir.model']._get_id('product.product'),
+            'domain_force': "[('id', '!=', %s)]" % self.product.id,
+            'group_ids': [Command.link(self.env.ref('gt_catch_weight_inventory.group_cw_auditor').id)]})
+        with self.assertRaises(AccessError):
+            report.get_dashboard()
+        rule.unlink()
+
+    def test_p5_backend_role_views_assets_and_delivery_html(self):
+        self.activate(0, 0)
+        self.complete(10, 99)
+        delivery, move, line = self.complete(3, 29.7, source=self.location, dest=self.customer, demand=5)
+        for user in (self.operator, self.supervisor, self.manager, self.auditor):
+            data = self.report(user).get_dashboard()
+            self.assertEqual(data['pieces'], 7)
+            for xmlid in ['view_cw_movement_report_list', 'view_cw_movement_report_search',
+                          'view_cw_movement_report_pivot', 'view_cw_movement_report_graph']:
+                view = self.env.ref('gt_catch_weight_inventory.' + xmlid)
+                result = self.env['gt.cw.ledger'].with_user(user).get_view(view.id, view.type)
+                etree.fromstring(result['arch'])
+        html, kind = self.env['ir.actions.report'].with_user(self.operator)._render_qweb_html(
+            'stock.action_report_delivery', delivery.ids)
+        self.assertIn(b'Catch-weight delivery details', html)
+        self.assertIn(b'29.70', html)
+        self.assertNotIn(b'Independent physical', html)
+        self.assertEqual(sum(r['pieces'] for r in delivery._cw_delivery_details()), 3)
+
+    def test_p5_delivery_pdf(self):
+        self.activate(0, 0)
+        self.complete(10, 99)
+        delivery, move, line = self.complete(3, 29.7, source=self.location, dest=self.customer)
+        start = perf_counter()
+        pdf, kind = self.env['ir.actions.report'].with_user(self.operator).with_context(force_report_rendering=True)._render_qweb_pdf(
+            'stock.action_report_delivery', delivery.ids)
+        self.assertTrue(pdf.startswith(b'%PDF'), 'Must generate actual PDF, not test-mode HTML fallback')
+        destination = Path(__file__).resolve().parents[1] / '.test/phase_05_reports'
+        destination.mkdir(exist_ok=True)
+        (destination / 'delivery.pdf').write_bytes(pdf)
+        _logger.info('P5 PDF actual: %s bytes, %.3f seconds', len(pdf), perf_counter()-start)
