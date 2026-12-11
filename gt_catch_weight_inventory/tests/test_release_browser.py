@@ -103,6 +103,7 @@ class TestReleaseBrowser(CatchWeightCase, HttpCase):
         self.env.invalidate_all()
 
     def test_release_genuine_application_screens(self):
+        self.browser_size = '1920x1080'
         opening = self.activate(100, 986.5)
         self._form('02_product_configuration', self.config, 'Nominal KG', field='nominal_weight_per_piece')
         self._form('03_opening_balance', opening, 'Opening', field='line_ids')
@@ -120,9 +121,9 @@ class TestReleaseBrowser(CatchWeightCase, HttpCase):
         dual.with_user(self.manager).action_post()
         self._form('17_inventory_adjustment', dual, 'Posted', field='line_ids')
         transfer, imove, iline = self.complete(20, 197.1, source=self.location, dest=self.target)
-        self._form('08_warehouse_transfer', iline, 'Actual Weight', field='cw_actual_weight')
+        self._form('08_warehouse_transfer', iline, 'Actual Weight', field='cw_actual_weight_kg')
         returned, move, line = self.complete(5, 49.2, source=self.customer, dest=self.target, original=dmove)
-        self._form('13_customer_return', line, 'Actual Weight', field='cw_actual_weight')
+        self._form('13_customer_return', line, 'Actual Weight', field='cw_actual_weight_kg')
         self._capture('01_dashboard', 'gt_catch_weight_inventory.action_cw_dashboard', '916.4')
         self._capture('07_stock_register', 'gt_catch_weight_inventory.action_cw_dashboard', 'Current stock', field='css:.table-responsive')
         reconciliation = self.env['gt.cw.reconciliation'].with_user(self.supervisor).create({
