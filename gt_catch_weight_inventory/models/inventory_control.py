@@ -445,6 +445,33 @@ class Adjustment(models.Model):
                                        ('compensating', 'Compensating Correction')], default='weight', required=True)
     line_ids = fields.One2many('gt.cw.control.line', 'adjustment_id', readonly=True)
     reversal_of_id = fields.Many2one('gt.cw.adjustment', check_company=True, ondelete='restrict')
+    _posted_compensation_unique = models.UniqueIndex("(reversal_of_id) WHERE state='posted' AND reversal_of_id IS NOT NULL")
+
+    @atomic
+    def action_add_identity(self, location_id, lot_id=False, package_id=False):
+        self._authorize()
+        self._lock()
+        if self.state != 'draft' or self.config_id.state != 'active' or self.adjustment_type != 'dual':
+            raise ValidationError(_('New physical identities require a draft dual quantity adjustment.'))
+        location = self.env['stock.location'].browse(location_id).exists()
+        lot = self.env['stock.lot'].browse(lot_id).exists()
+        package = self.env['stock.package'].browse(package_id).exists()
+        self.env['gt.cw.inventory']._identity(self.config_id, location, lot, package)
+        key = (location.id, lot.id or False, package.id or False)
+        if key in {l._key() for l in self.line_ids}:
+            raise ValidationError(_('This stock identity is already in the physical count.'))
+        stock = self.env['gt.cw.inventory']._discover(self.config_id)
+        if stock.get(key):
+            raise ValidationError(_('Discover existing standard stock before adding a new zero-stock identity.'))
+        balance = self.env['gt.cw.balance'].search([('company_id', '=', self.company_id.id),
+            ('product_id', '=', self.product_id.id), ('location_id', '=', location.id),
+            ('lot_id', '=', lot.id), ('package_id', '=', package.id)])
+        if balance.weight_kg:
+            raise ValidationError(_('Orphan weight requires integrity investigation.'))
+        self.env['gt.cw.control.line']._prepare(dict(adjustment_id=self.id, config_id=self.config_id.id,
+            company_id=self.company_id.id, product_id=self.product_id.id, location_id=location.id,
+            lot_id=lot.id, package_id=package.id, system_piece_quantity=0, system_weight_kg=0,
+            source_balance_id=balance.id))
 
     @atomic
     def action_prepare(self):
@@ -514,6 +541,7 @@ class Reconciliation(models.Model):
     checked_at = fields.Datetime(readonly=True)
     checked_by_id = fields.Many2one('res.users', readonly=True)
     snapshot_identifier = fields.Char(readonly=True)
+    stock_revision = fields.Integer(readonly=True)
     notes = fields.Text()
 
     @atomic
@@ -566,6 +594,7 @@ class Reconciliation(models.Model):
                 'balance_weight_kg': weight, 'ledger_piece_quantity': hp, 'ledger_weight_kg': float(hw),
                 'system_status': status})
         super(Reconciliation, self).write({'checked_at': fields.Datetime.now(), 'checked_by_id': self.env.uid,
+            'stock_revision': self.env['gt.cw.stock.revision']._version(self.company_id, self.product_id),
             'snapshot_identifier': digest([str(stock), str(by_key), str(history)])})
         return True
 
@@ -608,7 +637,23 @@ class ReconciliationLine(models.Model):
         ('missing_stock', 'Missing Standard Stock'), ('piece_mismatch', 'Piece History Mismatch'),
         ('weight_mismatch', 'Weight Ledger Mismatch'), ('negative', 'Negative Stock Detected'),
         ('unsupported', 'Unsupported or Duplicate Stock Identity')], required=True)
-    physical_status = fields.Selection([('pending', 'Physical Count Pending')], default='pending', required=True)
+    physical_status = fields.Selection([('pending', 'Physical Count Pending'), ('matched', 'Physical Count Matches Snapshot'),
+        ('piece_difference', 'Physical Piece Difference'), ('weight_difference', 'Physical Weight Difference'),
+        ('stale', 'Stale Snapshot')], default='pending', required=True)
+    counted_piece_quantity = fields.Float(digits=(24, 9))
+    measured_actual_weight = fields.Float(digits=(24, 9))
+    weight_uom_id = fields.Many2one('uom.uom', default=lambda self: self.env.ref('uom.product_uom_kgm'), required=True)
+    physical_weight_kg = fields.Float(readonly=True, digits=(24, 9))
+    physical_piece_difference = fields.Float(compute='_physical_differences', digits=(24, 9))
+    physical_weight_difference = fields.Float(compute='_physical_differences', digits=(24, 9))
+    counted_by_id = fields.Many2one('res.users', readonly=True)
+    counted_at = fields.Datetime(readonly=True)
+
+    @api.depends('counted_piece_quantity', 'standard_piece_quantity', 'physical_weight_kg', 'balance_weight_kg')
+    def _physical_differences(self):
+        for line in self:
+            line.physical_piece_difference = line.counted_piece_quantity - line.standard_piece_quantity
+            line.physical_weight_difference = float(canonical(line.physical_weight_kg) - canonical(line.balance_weight_kg))
 
     @api.model
     def _prepare(self, values):
@@ -618,8 +663,39 @@ class ReconciliationLine(models.Model):
     def create(self, vals_list):
         raise AccessError(_('Use the reconciliation action to capture system evidence.'))
 
+    @atomic
     def write(self, vals):
-        raise AccessError(_('Observed reconciliation evidence is immutable.'))
+        self.check_access('write')
+        if set(vals) - {'counted_piece_quantity', 'measured_actual_weight', 'weight_uom_id'}:
+            raise AccessError(_('Observed system reconciliation evidence is immutable.'))
+        if not self.env.user.has_group('gt_catch_weight_inventory.group_cw_supervisor'):
+            raise AccessError(_('A supervisor must record physical investigation counts.'))
+        for line in self:
+            if line.company_id not in self.env.companies or line.counted_at:
+                raise AccessError(_('Physical observations are company restricted and immutable once recorded.'))
+        return super().write(vals)
+
+    @atomic
+    def action_record_physical(self):
+        self.ensure_one()
+        self.check_access('write')
+        if (not self.env.user.has_group('gt_catch_weight_inventory.group_cw_supervisor')
+                or self.company_id not in self.env.companies or self.counted_at):
+            raise AccessError(_('An authorized supervisor must record each physical count once.'))
+        parent = self.reconciliation_id
+        self.env['gt.cw.inventory']._lock(parent.config_id)
+        if parent.stock_revision != self.env['gt.cw.stock.revision']._version(self.company_id, self.product_id):
+            super(ReconciliationLine, self).write({'physical_status': 'stale'})
+            return False
+        pieces = self.env['gt.cw.weight']._check_pieces(self.counted_piece_quantity)
+        kg = self.env['gt.cw.weight']._to_kg(self.measured_actual_weight, self.weight_uom_id, zero=True)
+        if bool(pieces) != bool(kg):
+            raise ValidationError(_('Positive counted pieces require positive measured weight; zero pieces require zero weight.'))
+        status = ('piece_difference' if pieces != self.standard_piece_quantity else
+                  'weight_difference' if canonical(kg) != canonical(self.balance_weight_kg) else 'matched')
+        super(ReconciliationLine, self).write({'physical_weight_kg': kg, 'physical_status': status,
+                                             'counted_by_id': self.env.uid, 'counted_at': fields.Datetime.now()})
+        return True
 
     def unlink(self):
         raise AccessError(_('Observed reconciliation evidence is immutable.'))
