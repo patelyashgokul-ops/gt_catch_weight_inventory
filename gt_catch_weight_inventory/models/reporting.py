@@ -231,7 +231,8 @@ class Dashboard(models.AbstractModel):
 
     def _action(self, model, domain):
         return {'type': 'ir.actions.act_window', 'name': _('Catch-Weight Report'), 'res_model': model,
-                'view_mode': 'list,form', 'domain': domain, 'context': {'create': False}}
+                'view_mode': 'list,form', 'views': [[False, 'list'], [False, 'form']],
+                'domain': domain, 'context': {'create': False}}
 
     @api.model
     def get_dashboard(self, filters=None):
@@ -311,7 +312,7 @@ class Dashboard(models.AbstractModel):
             self._relation_access(records, ['product_id'])
             return [dict(id=r.id, reference=r.name, product=r.product_id.display_name, state=r.state,
                 action={'type': 'ir.actions.act_window', 'name': r.name, 'res_model': r._name,
-                        'res_id': r.id, 'view_mode': 'form'}) for r in records]
+                        'res_id': r.id, 'view_mode': 'form', 'views': [[False, 'form']]}) for r in records]
         recent = ledger.search(domain, limit=8)
         self._relation_access(recent, ['product_id', 'location_id', 'location_dest_id', 'lot_id', 'package_id',
                                        'result_package_id', 'picking_id'])
