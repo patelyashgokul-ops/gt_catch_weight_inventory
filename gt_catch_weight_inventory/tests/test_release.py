@@ -2,9 +2,13 @@
 import csv
 import io
 import logging
+import secrets
 from unittest.mock import patch
 
 from odoo.tests import tagged
+from odoo.tests.common import HttpCase
+from odoo.exceptions import AccessError, ValidationError
+from odoo.service.model import call_kw
 from .common import CatchWeightCase
 from .test_inventory_execution import TestInventoryExecution
 
@@ -108,3 +112,52 @@ class TestRelease(CatchWeightCase):
         self.assertFalse(self.env['gt.cw.activation'].search(domain))
         opening.with_user(self.manager).action_post()
         self.assert_stock(self.location, 10, 99)
+
+    def test_release_actual_import_and_rpc_dispatch_guards(self):
+        self.activate(10, 100)
+        context = {'allowed_company_ids': self.company.ids, 'skip_catch_weight': True,
+                   'force_weight_posting': True, 'default_state': 'approved'}
+        for name in ('gt.cw.balance', 'gt.cw.ledger'):
+            model = self.env[name].with_user(self.manager).with_context(context)
+            for method, args in [('create', [{'weight_kg': 999}]),
+                                 ('write', [model.search([]).ids, {'weight_kg': 999}]),
+                                 ('unlink', [model.search([]).ids])]:
+                with self.assertRaises(AccessError):
+                    call_kw(model, method, args, {})
+            try:
+                result = model.load(['weight_kg'], [['999']])
+            except AccessError:
+                pass
+            else:
+                self.assertFalse(result['ids'])
+                self.assertTrue(any(m['type'] == 'error' for m in result['messages']))
+        config = self.config.with_user(self.manager).with_context(context)
+        result = config.load(['.id', 'state'], [[str(config.id), 'active']])
+        self.assertFalse(result['ids'])
+        self.assertTrue(any(m['type'] == 'error' for m in result['messages']))
+        self.assert_stock(self.location, 10, 100)
+
+
+@tagged('post_install', '-at_install', 'gt_cw_release')
+class TestReleaseHttp(CatchWeightCase, HttpCase):
+    def test_release_real_rpc_endpoint_rejects_forgery_and_company_leaks(self):
+        password = secrets.token_urlsafe(24)
+        self.operator.write({'password': password})
+        self.authenticate(self.operator.login, password)
+        requests = [
+            ('gt.cw.balance', 'create', [{'weight_kg': 999}]),
+            ('gt.cw.ledger', 'create', [{'event_key': 'forged-rpc-event', 'weight_kg': 999}]),
+            ('gt.cw.dashboard', 'get_dashboard', [{'company_id': self.other_company.id}]),
+            ('gt.cw.dashboard', 'export_csv', ['stock', {'company_id': self.other_company.id}]),
+            ('gt.cw.engine', '_create_ledger', [{'weight_kg': 999}]),
+        ]
+        for model, method, args in requests:
+            response = self.url_open('/web/dataset/call_kw', json={
+                'jsonrpc': '2.0', 'method': 'call', 'id': 1,
+                'params': {'model': model, 'method': method, 'args': args,
+                           'kwargs': {'context': {'allowed_company_ids': self.company.ids,
+                                                   'skip_catch_weight': True, 'test_mode': True}}}})
+            payload = response.json()
+            self.assertIn('error', payload, (model, method, payload))
+            self.assertNotIn('result', payload)
+        self.assertFalse(self.env['gt.cw.ledger'].search([('event_key', '=', 'forged-rpc-event')]))
