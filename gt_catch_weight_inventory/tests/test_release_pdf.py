@@ -29,12 +29,19 @@ class TestReleasePDF(CatchWeightCase, HttpCase):
         self.customer = self.env.ref('stock.stock_location_customers')
         self.config = self.configs.create(self.config_values())
         self.config.action_request_pending()
+        self.customer_partner = self.env['res.partner'].create({'name': 'Release Customer Ltd',
+            'street': '24 Measurement Road', 'city': 'Demo City'})
+
+    def delivery_picking(self):
+        return self.env['stock.picking'].create({'company_id': self.company.id,
+            'picking_type_id': self.warehouse.out_type_id.id, 'partner_id': self.customer_partner.id,
+            'location_id': self.location.id, 'location_dest_id': self.customer.id})
 
     def test_release_actual_delivery_pdf_matrix(self):
         self.activate(0, 0)
         self.complete(100, 986.5)
-        full, move, line = self.complete(30, 294.7, source=self.location, dest=self.customer)
-        partial, move, line = self.operation(2, 19.8, source=self.location, dest=self.customer, demand=5)
+        full, move, line = self.complete(30, 294.7, source=self.location, dest=self.customer, picking=self.delivery_picking())
+        partial, move, line = self.operation(2, 19.8, source=self.location, dest=self.customer, demand=5, picking=self.delivery_picking())
         action = partial.button_validate()
         self.env[action['res_model']].with_context(action['context']).create({}).process()
         backorder = partial.backorder_ids
@@ -47,7 +54,7 @@ class TestReleasePDF(CatchWeightCase, HttpCase):
         unused, move, line = self.operation(5, None, product=self.normal_product)
         move._action_done()
         ordinary, move, line = self.operation(5, None, product=self.normal_product,
-                                             source=self.location, dest=self.customer)
+                                             source=self.location, dest=self.customer, picking=self.delivery_picking())
         move._action_done()
         self.assertFalse(line.cw_ledger_id)
         password = secrets.token_urlsafe(24)
@@ -67,6 +74,9 @@ class TestReleasePDF(CatchWeightCase, HttpCase):
             self.assertTrue(pdf.startswith(b'%PDF'))
             reader = PdfReader(io.BytesIO(pdf))
             text = '\n'.join(p.extract_text() for p in reader.pages)
+            self.assertIn('Release Customer Ltd', text)
+            self.assertIn('24 Measurement Road', text)
+            self.assertIn(self.company.name, text)
             if expected:
                 self.assertIn('Catch-weight delivery details', text)
                 self.assertIn(expected, text)
