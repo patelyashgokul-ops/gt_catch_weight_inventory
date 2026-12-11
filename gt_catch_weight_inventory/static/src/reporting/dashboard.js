@@ -13,6 +13,8 @@ export class CatchWeightDashboard extends Component {
         this.notification = useService("notification");
         this.state = proxy({ loading: true, error: "", data: null, filters: {}, options: {}, offset: 0,
             exportReport: "stock", page: null });
+        this.registerKind = this.props.action?.params?.identity_kind || "all";
+        this.state.filters.identity_kind = this.registerKind;
         this.generation = 0;
         this.alive = true;
         onWillDestroy(() => { this.alive = false; this.generation++; });
@@ -54,7 +56,12 @@ export class CatchWeightDashboard extends Component {
         }
     }
 
-    reset() { this.state.filters = {}; this.load(); }
+    reset() { this.state.filters = { identity_kind: this.registerKind }; this.load(); }
+    selectStock(dimension, id) {
+        if (!id) { return; }
+        this.state.filters[dimension + "_id"] = id;
+        return this.load();
+    }
     number(value) { return value === null || value === undefined ? "Unknown" : value.toLocaleString(undefined, {maximumFractionDigits: 2}); }
     weight(value) { return value === null || value === undefined ? "Unknown" : this.number(value * this.state.data.factor); }
     open(key) { return this.action.doAction(this.state.data.actions[key]); }

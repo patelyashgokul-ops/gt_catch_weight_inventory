@@ -8,8 +8,10 @@
     'license': 'OPL-1',
     'price': 199.0,
     'currency': 'USD',
-    'summary': 'Measured openings, reconciliation and independently approved inventory corrections',
-    'description': '''Phase 4 inventory controls extend the measured
+    'summary': 'Measured stock, authorized dashboards, reporting and independent inventory controls',
+    'description': '''Catch-weight dashboards, current-stock registers,
+historical variance analysis, secure CSV export and delivery-slip details
+extend the immutable measured stock engine. Inventory controls extend the measured
 stock engine with opening preparation, reconciliation, independent review,
 weight exceptions and exact standard inventory adjustment integration.
 The transactional engine supports independently measured

@@ -28,7 +28,7 @@ class Dashboard(models.AbstractModel):
         self._authorize()
         filters = dict(filters or {})
         allowed = {'company_id', 'warehouse_id', 'location_id', 'product_id', 'category_id',
-                   'lot_id', 'package_id', 'movement_type', 'date_from', 'date_to', 'unit'}
+                   'lot_id', 'package_id', 'movement_type', 'date_from', 'date_to', 'unit', 'identity_kind', 'sort'}
         if set(filters) - allowed:
             raise ValidationError(_('Unknown report filter.'))
         filters['company_id'] = filters.get('company_id') or self.env.company.id
@@ -47,8 +47,15 @@ class Dashboard(models.AbstractModel):
             record.check_access('read')
             if 'company_id' in record._fields and record.company_id and record.company_id.id != filters['company_id']:
                 raise AccessError(_('Report filter company does not match.'))
+        if filters.get('lot_id') and filters.get('product_id') and self.env['stock.lot'].browse(
+                filters['lot_id']).product_id.id != filters['product_id']:
+            raise ValidationError(_('Lot or serial must belong to the selected product.'))
         if filters.get('unit', 'kg') not in ('kg', 'lb'):
             raise ValidationError(_('Select KG or LB.'))
+        if filters.get('identity_kind', 'all') not in ('all', 'lot', 'package'):
+            raise ValidationError(_('Unknown stock register.'))
+        if filters.get('sort', 'product') not in ('product', 'location', 'weight', 'pieces'):
+            raise ValidationError(_('Unknown stock sort.'))
         if filters.get('movement_type') and filters['movement_type'] not in dict(
                 self.env['gt.cw.ledger']._fields['transaction_type'].selection):
             raise ValidationError(_('Unknown movement type.'))
@@ -69,6 +76,10 @@ class Dashboard(models.AbstractModel):
                 domain.append((name, '=', f[name]))
         if f.get('category_id'):
             domain.append(('product_id.categ_id', 'child_of', f['category_id']))
+        if f.get('identity_kind') == 'lot':
+            domain.append(('lot_id', '!=', False))
+        elif f.get('identity_kind') == 'package':
+            domain.append(('package_id', '!=', False))
         return domain
 
     def _locations(self, f):
@@ -199,6 +210,9 @@ class Dashboard(models.AbstractModel):
         if f.get('category_id'):
             category_products = self.env['product.product'].search([
                 ('id', 'in', products.ids), ('categ_id', 'child_of', f['category_id'])])
+        sort = f.get('sort', 'product')
+        rows.sort(key=lambda r: (-(r['weight_kg'] or 0) if sort == 'weight' else
+                                -r['pieces'] if sort == 'pieces' else r[sort], r['location_id'], r['lot_id'], r['package_id']))
         return rows, configs.filtered(lambda c: (not f.get('product_id') or c.product_id.id == f['product_id'])
                                       and c.product_id in category_products)
 
@@ -226,6 +240,9 @@ class Dashboard(models.AbstractModel):
         positive = ledger._read_group(variance_domain + [('variance_weight_kg', '>', 0)], [],
                                       ['variance_weight_kg:sum', '__count'])[0]
         approved_exceptions = ledger.search_count(variance_domain + [('exception_id', '!=', False)])
+        out_of_tolerance = ledger.search_count(variance_domain + ['|',
+            ('exception_id.exception_types', 'ilike', 'below_minimum'),
+            ('exception_id.exception_types', 'ilike', 'above_maximum')])
         work = [('company_id', '=', f['company_id'])]
         if f.get('product_id'):
             work.append(('product_id', '=', f['product_id']))
@@ -275,7 +292,9 @@ class Dashboard(models.AbstractModel):
         for row in rows:
             for dimension in ('product', 'warehouse', 'location'):
                 label = row[dimension]
-                bucket = distribution.setdefault(dimension, {}).setdefault(label, {'pieces': 0, 'weight_kg': 0})
+                identifier = row[dimension + '_id']
+                bucket = distribution.setdefault(dimension, {}).setdefault(str(identifier),
+                    {'id': identifier, 'label': label, 'pieces': 0, 'weight_kg': 0})
                 bucket['pieces'] += row['pieces']
                 bucket['weight_kg'] += row['weight_kg'] or 0
         factor = 1 if f.get('unit', 'kg') == 'kg' else 1 / 0.45359237
@@ -289,7 +308,8 @@ class Dashboard(models.AbstractModel):
             pending_openings=self.env['gt.cw.opening'].search_count(opening_domain), stale_approvals=stale_approvals,
             movements=movements, variance=dict(expected_kg=expected, actual_kg=actual, net_kg=actual-expected,
                 absolute_kg=positive[0]-negative[0], percent=(actual-expected)/expected*100 if expected else None,
-                underweight=negative[1], overweight=positive[1], approved_exceptions=approved_exceptions), distribution=distribution,
+                underweight=negative[1], overweight=positive[1], approved_exceptions=approved_exceptions,
+                out_of_tolerance=out_of_tolerance), distribution=distribution,
             rows=rows[:100], row_count=len(rows), actions=actions,
             recent=[dict(id=e.id, reference=e.source_reference or e.transaction_uid, product=e.product_id.display_name,
                          kind=e.transaction_type, pieces=e.piece_quantity, weight_kg=e.weight_kg) for e in recent])
@@ -334,7 +354,7 @@ class Dashboard(models.AbstractModel):
                 raise ValidationError(_('Unknown export report.'))
             model, columns = specifications[report]
             domain = self._ledger_domain(f) if model == 'gt.cw.ledger' else self._base(
-                {k: v for k, v in f.items() if model != 'gt.cw.exception' or k != 'package_id'})
+                {k: v for k, v in f.items() if model != 'gt.cw.exception' or k not in ('package_id', 'identity_kind')})
             if model == 'gt.cw.exception' and f.get('package_id'):
                 domain += ['|', ('source_package_id', '=', f['package_id']),
                            ('destination_package_id', '=', f['package_id'])]
@@ -354,6 +374,8 @@ class Dashboard(models.AbstractModel):
             records = self.env[model].search(domain, limit=MAX_ROWS + 1)
             if len(records) > MAX_ROWS:
                 raise ValidationError(_('Export exceeds 10,000 rows. Narrow the filters.'))
+            for name in columns:
+                records.check_field_access(records._fields[name], 'read')
             self._relation_access(records, [c for c in columns if records._fields[c].type == 'many2one'])
             data = [[r[c].display_name if records._fields[c].type == 'many2one' else r[c] for c in columns]
                     for r in records]
