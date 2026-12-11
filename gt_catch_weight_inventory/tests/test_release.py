@@ -230,6 +230,27 @@ class TestRelease(CatchWeightCase):
             self.assertTrue(all(metadata[name]['required'] for name in fields))
         _logger.info('RELEASE UI CONTRACT actual: %s role/view architectures parsed; required relation metadata verified; visual rendering is a separate check.', count)
 
+    def test_release_other_company_standard_move_preserves_approval(self):
+        self.activate(10, 100)
+        correction = self.adjustment(10, 99)
+        foreign = self.env['stock.move'].with_user(self.multi_manager).with_context(
+            allowed_company_ids=[self.company.id, self.other_company.id])
+        picking = foreign.env['stock.picking'].create({'company_id': self.other_company.id,
+            'picking_type_id': self.other_warehouse.in_type_id.id, 'location_id': self.supplier.id,
+            'location_dest_id': self.other_location.id})
+        move = foreign.create({'company_id': self.other_company.id, 'product_id': self.product.id,
+            'uom_id': self.unit.id, 'product_uom_qty': 1, 'picking_id': picking.id,
+            'location_id': self.supplier.id, 'location_dest_id': self.other_location.id})
+        move._action_confirm(merge=False)
+        move.quantity = 1
+        move.picked = True
+        move._action_done()
+        self.assertEqual(move.state, 'done')
+        self.assertFalse(move.move_line_ids.cw_ledger_id)
+        self.assert_stock(self.location, 10, 100)
+        self.assertEqual(correction.state, 'approved',
+                         'A standard movement in another company must not invalidate this company approval')
+
 
 @tagged('post_install', '-at_install', 'gt_cw_release')
 class TestReleaseHttp(CatchWeightCase, HttpCase):
