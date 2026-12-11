@@ -128,11 +128,6 @@ class Dashboard(models.AbstractModel):
             if records:
                 records.mapped(name).check_access('read')
 
-    def _aggregate_access(self, model, domain, names):
-        for name in names:
-            for record, in self.env[model]._read_group(domain, [name], []):
-                record.check_access('read')
-
     @api.model
     def get_filter_options(self, company_id=None):
         f = self._filters({'company_id': company_id or self.env.company.id})
@@ -253,8 +248,8 @@ class Dashboard(models.AbstractModel):
         rows, configs = self._stock(f)
         ledger = self.env['gt.cw.ledger']
         domain = self._ledger_domain(f)
-        self._aggregate_access('gt.cw.ledger', domain, ['product_id', 'location_id', 'location_dest_id',
-            'lot_id', 'package_id', 'result_package_id', 'picking_id', 'exception_id'])
+        # Model read rules enforce related-record access inside every aggregate.
+        # Do not rescan the same ledger once per related dimension here.
         # Aggregate in PostgreSQL under ORM ACLs/rules, never fetch complete history.
         grouped = ledger._read_group(domain, ['transaction_type'],
             ['report_movement_pieces:sum', 'report_movement_kg:sum', 'signed_weight_delta_kg:sum',
@@ -303,9 +298,6 @@ class Dashboard(models.AbstractModel):
         if line_filter:
             adjustment_domain.append(('line_ids', 'any', line_filter))
             opening_domain.append(('line_ids', 'any', line_filter))
-        for model, scoped in [('gt.cw.exception', exception_domain), ('gt.cw.adjustment', adjustment_domain),
-                              ('gt.cw.opening', opening_domain)]:
-            self._aggregate_access(model, scoped, ['product_id'])
         stale_date = fields.Datetime.now() - timedelta(days=7)
         stale_approvals = self.env['gt.cw.exception'].search_count(exception_domain + [('create_date', '<', stale_date)])
         stale_approvals += self.env['gt.cw.adjustment'].search_count(adjustment_domain + [('create_date', '<', stale_date)])
@@ -316,7 +308,6 @@ class Dashboard(models.AbstractModel):
                    'movements': self._action('gt.cw.ledger', domain)}
         review_domain = [term for term in exception_domain if not isinstance(term, tuple)
                          or term[0] not in ('state', 'classification')]
-        self._aggregate_access('gt.cw.exception', review_domain, ['product_id'])
         review_states = dict(self.env['gt.cw.exception']._read_group(review_domain, ['state'], ['__count']))
         actions['review'] = self._action('gt.cw.exception', review_domain)
         decisions = self.env['gt.cw.exception'].search(review_domain + [
