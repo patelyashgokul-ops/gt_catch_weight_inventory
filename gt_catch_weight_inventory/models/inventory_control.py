@@ -1,0 +1,597 @@
+"""Inventory control requests. Standard quants remain the only piece inventory.
+
+Private ORM calls below are execution capabilities, never context privileges.
+"""
+import hashlib
+import json
+
+from odoo import _, api, fields, models
+from odoo.exceptions import AccessError, ValidationError
+
+from .foundation import ProtectedWeightRecord
+from .stock_engine import canonical
+from .weight import number
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+class StockRevision(models.Model):
+    _name = 'gt.cw.stock.revision'
+    _description = 'Private Stock Serialization Fence'
+
+    company_id = fields.Many2one('res.company', required=True, ondelete='cascade')
+    product_id = fields.Many2one('product.product', required=True, ondelete='cascade')
+    revision = fields.Integer(default=0)
+    _identity_unique = models.Constraint('UNIQUE(company_id, product_id)', 'Duplicate stock fence.')
+
+    def _acquire(self, identities, changed=False):
+        # Applies BEFORE config lookup, also to pending/unconfigured products.
+        # ON CONFLICT UPDATE writes a row version even when revision is unchanged.
+        # An old REPEATABLE READ snapshot must abort/retry the whole transaction.
+        for company, product in sorted(set(identities)):
+            if company and product:
+                self.env.cr.execute('''INSERT INTO gt_cw_stock_revision
+                    (company_id, product_id, revision) VALUES (%s,%s,%s)
+                    ON CONFLICT (company_id, product_id) DO UPDATE
+                    SET revision=gt_cw_stock_revision.revision + %s''',
+                    [company, product, int(changed), int(changed)])
+        self.env.invalidate_all()
+
+    def _version(self, company, product):
+        self.env.cr.execute('SELECT revision FROM gt_cw_stock_revision WHERE company_id=%s AND product_id=%s',
+                            [company.id, product.id])
+        row = self.env.cr.fetchone()
+        return row[0] if row else 0
+
+
+class InventoryService(models.AbstractModel):
+    _name = 'gt.cw.inventory'
+    _description = 'Private Inventory Control Service'
+
+    def _lock(self, config):
+        self.env['gt.cw.stock.revision']._acquire([(config.company_id.id, config.product_id.id)])
+        self.env['gt.cw.engine']._lock(config)
+
+    def _discover(self, config):
+        config.check_access('read')
+        if config.company_id not in self.env.companies:
+            raise AccessError(_('Inventory company is not authorized.'))
+        config._validate_configuration()
+        quants = self.env['stock.quant'].search([
+            ('company_id', '=', config.company_id.id), ('product_id', '=', config.product_id.id),
+            ('location_id.usage', 'in', ['internal', 'transit'])])
+        result = {}
+        serials = set()
+        for q in quants:
+            if not q.quantity:
+                continue
+            if q.quantity < 0 or q.owner_id or q.location_id.usage != 'internal':
+                raise ValidationError(_('Negative, owned or transit stock requires investigation before opening.'))
+            self._identity(config, q.location_id, q.lot_id, q.package_id)
+            key = (q.location_id.id, q.lot_id.id or False, q.package_id.id or False)
+            result[key] = result.get(key, 0) + q.quantity
+        for key, pieces in result.items():
+            self.env['gt.cw.weight']._check_pieces(pieces)
+            if config.product_id.tracking == 'serial':
+                if pieces != 1 or key[1] in serials:
+                    raise ValidationError(_('Each serial must have exactly one piece in exactly one stock identity.'))
+                serials.add(key[1])
+        return result
+
+    def _identity(self, config, location, lot, package):
+        for record in (location, lot, package):
+            record.check_access('read')
+        if location.usage != 'internal' or location.company_id != config.company_id:
+            raise ValidationError(_('Select an internal location of the configuration company.'))
+        if config.product_id.tracking and not lot:
+            raise ValidationError(_('Tracked stock requires its lot or serial.'))
+        if lot and (lot.product_id != config.product_id or lot.company_id not in (config.company_id, self.env['res.company'])):
+            raise ValidationError(_('Lot product/company does not match.'))
+        if package and (package.owner_id or package.parent_package_id or package.child_package_ids
+                        or package.package_dest_id or package.company_id not in (config.company_id, self.env['res.company'])
+                        or (package.location_id and package.location_id != location)):
+            raise ValidationError(_('Unsupported package stock identity.'))
+
+    def _snapshot(self, config):
+        stock = self._discover(config)
+        data = {'stock': sorted((str(k), v) for k, v in stock.items()),
+                'revision': self.env['gt.cw.stock.revision']._version(config.company_id, config.product_id),
+                'config': [config.id, str(config.write_date), config.nominal_weight_per_piece,
+                           config.minimum_weight_per_piece, config.maximum_weight_per_piece,
+                           config.tolerance_enabled, config.tolerance_policy]}
+        return stock, digest(data)
+
+    def _history(self, config):
+        """Replay signed endpoint evidence. Never use this as editable stock."""
+        result = {}
+        events = self.env['gt.cw.ledger'].search([
+            ('company_id', '=', config.company_id.id), ('product_id', '=', config.product_id.id)], order='id')
+        for e in events:
+            if e.control_line_id:
+                line = e.control_line_id
+                key = (line.location_id.id, line.lot_id.id or False, line.package_id.id or False)
+                p, w = result.get(key, (0, canonical(0)))
+                result[key] = (p + e.signed_piece_delta, w + canonical(e.signed_weight_delta_kg))
+                continue
+            for location, package, sign in ((e.location_id, e.package_id, -1),
+                                            (e.location_dest_id, e.result_package_id, 1)):
+                if location.usage == 'internal':
+                    key = (location.id, e.lot_id.id or False, package.id or False)
+                    p, w = result.get(key, (0, canonical(0)))
+                    result[key] = (p + sign * e.piece_quantity, w + sign * canonical(e.weight_kg))
+        return result
+
+
+class ControlRequest(models.AbstractModel):
+    _name = 'gt.cw.request'
+    _description = 'Controlled Inventory Request'
+    _inherit = ['mail.thread', 'mail.activity.mixin']
+    _check_company_auto = True
+
+    name = fields.Char(default=lambda self: _('New'), readonly=True, copy=False)
+    company_id = fields.Many2one('res.company', required=True, default=lambda self: self.env.company, index=True)
+    config_id = fields.Many2one('gt.cw.config', required=True, check_company=True, ondelete='restrict',
+                               domain="[('company_id', '=', company_id)]")
+    product_id = fields.Many2one(related='config_id.product_id', store=True)
+    state = fields.Selection([(s, s.title()) for s in
+        ('draft', 'submitted', 'approved', 'posted', 'rejected', 'cancelled', 'stale')], default='draft', required=True, copy=False)
+    requested_by_id = fields.Many2one('res.users', readonly=True, required=True, copy=False)
+    reviewed_by_id = fields.Many2one('res.users', readonly=True, copy=False)
+    approved_by_id = fields.Many2one('res.users', readonly=True, copy=False)
+    approved_at = fields.Datetime(readonly=True, copy=False)
+    posted_by_id = fields.Many2one('res.users', readonly=True, copy=False)
+    posted_at = fields.Datetime(readonly=True, copy=False)
+    assigned_user_id = fields.Many2one('res.users', string='Independent Reviewer', required=True)
+    reason = fields.Text()
+    rejection_reason = fields.Text()
+    notes = fields.Text()
+    snapshot_identifier = fields.Char(readonly=True, copy=False)
+    measurement_date = fields.Datetime(default=fields.Datetime.now)
+    # Evidence uses standard chatter attachments bound to this secured record.
+
+    def _authorize(self, manager=False):
+        self.check_access('write')
+        group = 'group_cw_manager' if manager else 'group_cw_operator'
+        if not self.env.user.has_group('gt_catch_weight_inventory.' + group):
+            raise AccessError(_('The required Catch-Weight role is missing.'))
+        if any(r.company_id not in self.env.companies for r in self):
+            raise AccessError(_('Request company is not authorized.'))
+
+    def _reviewer(self):
+        self.ensure_one()
+        user = self.assigned_user_id
+        if (not user.active or user == self.requested_by_id or self.company_id not in user.company_ids
+                or not user.has_group('gt_catch_weight_inventory.group_cw_manager')):
+            raise ValidationError(_('Select an independent active Catch-Weight Manager authorized for this company.'))
+
+    def _set(self, values):
+        return super(ControlRequest, self).write(values)
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        allowed = {'company_id', 'config_id', 'assigned_user_id', 'reason', 'notes', 'measurement_date', 'adjustment_type', 'reversal_of_id'}
+        for original in vals_list:
+            if set(original) - allowed:
+                raise AccessError(_('Request audit, snapshot and state fields are server controlled.'))
+        values = [dict(v, state='draft', requested_by_id=self.env.uid, approved_by_id=False,
+                       approved_at=False, posted_by_id=False, posted_at=False, reviewed_by_id=False,
+                       snapshot_identifier=False) for v in vals_list]
+        records = super().create(values)
+        records._authorize()
+        for record in records:
+            record._set({'name': '%s/%s' % (record._name.rsplit('.', 1)[-1].upper(), record.id)})
+            if record.config_id.company_id != record.company_id:
+                raise ValidationError(_('Request and configuration company must match.'))
+        return records
+
+    def write(self, values):
+        self._authorize()
+        if set(values) - {'assigned_user_id', 'reason', 'notes', 'measurement_date', 'rejection_reason'}:
+            raise AccessError(_('Request identity, audit and state fields are server controlled.'))
+        if any(r.state != 'draft' for r in self):
+            raise ValidationError(_('Submitted and completed requests are immutable; cancel and prepare a fresh request.'))
+        return super().write(values)
+
+    def unlink(self):
+        raise AccessError(_('Inventory requests are retained as audit history.'))
+
+    def copy(self, default=None):
+        raise ValidationError(_('Prepare a fresh stock snapshot instead of copying a request.'))
+
+    def _lock(self):
+        self.ensure_one()
+        self.env['gt.cw.inventory']._lock(self.config_id)
+        self.env.cr.execute('SELECT id FROM %s WHERE id=%%s FOR UPDATE' % self._table, [self.id])
+        self.invalidate_recordset()
+
+    def _current_snapshot(self):
+        stock, signature = self.env['gt.cw.inventory']._snapshot(self.config_id)
+        return digest([signature, self.line_ids._proposal(), self.reason, self.requested_by_id.id,
+                       self.assigned_user_id.id, str(self.measurement_date), self._name,
+                       self.adjustment_type if self._name == 'gt.cw.adjustment' else 'opening'])
+
+    def _validate_snapshot(self):
+        if self.snapshot_identifier != self._current_snapshot():
+            raise ValidationError(_('Stock or configuration changed. Cancel this stale request and prepare fresh measurements.'))
+
+    def action_check_snapshot(self):
+        self._authorize()
+        self._lock()
+        if self.state not in ('submitted', 'approved'):
+            raise ValidationError(_('Only a pending snapshot can be checked.'))
+        if self.snapshot_identifier != self._current_snapshot():
+            self._set({'state': 'stale', 'approved_by_id': False, 'approved_at': False})
+            self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Snapshot invalidated. Prepare fresh measurements.'))
+            self.activity_schedule('mail.mail_activity_data_todo', user_id=self.assigned_user_id.id,
+                                   summary=_('Inventory snapshot invalidated'))
+        return True
+
+    def action_submit(self):
+        self._authorize()
+        self._lock()
+        if self.state != 'draft':
+            raise ValidationError(_('Only draft requests can be submitted.'))
+        self._reviewer()
+        if not self.reason or len(self.reason.strip()) < 10:
+            raise ValidationError(_('Provide a meaningful business reason (at least 10 characters).'))
+        self._validate_lines()
+        self._set({'snapshot_identifier': self._current_snapshot(), 'state': 'submitted'})
+        self.activity_schedule('mail.mail_activity_data_todo', user_id=self.assigned_user_id.id,
+                               summary=_('Review inventory request'))
+
+    def action_approve(self):
+        self._authorize(manager=True)
+        self._lock()
+        self._reviewer()
+        if self.state != 'submitted' or self.env.user != self.assigned_user_id or self.env.user == self.requested_by_id:
+            raise AccessError(_('Only the assigned independent manager may approve a submitted request.'))
+        self._validate_snapshot()
+        self._validate_lines()
+        self._set({'state': 'approved', 'reviewed_by_id': self.env.uid,
+                   'approved_by_id': self.env.uid, 'approved_at': fields.Datetime.now()})
+        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Approved; posting is a separate operation.'))
+
+    def action_reject(self):
+        self._authorize(manager=True)
+        self._lock()
+        self._reviewer()
+        if self.state != 'submitted' or self.env.user != self.assigned_user_id or not self.rejection_reason:
+            raise ValidationError(_('A submitted request, assigned reviewer and rejection reason are required.'))
+        self._set({'state': 'rejected', 'reviewed_by_id': self.env.uid})
+        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=self.rejection_reason)
+
+    def action_cancel(self):
+        self._authorize()
+        self._lock()
+        if self.state not in ('draft', 'submitted', 'approved', 'stale', 'rejected'):
+            raise ValidationError(_('Posted requests cannot be cancelled.'))
+        if self.env.user != self.requested_by_id:
+            self._authorize(manager=True)
+        self._set({'state': 'cancelled'})
+        self.activity_feedback(['mail.mail_activity_data_todo'], feedback=_('Cancelled.'))
+
+
+class Opening(models.Model):
+    _name = 'gt.cw.opening'
+    _description = 'Measured Opening Stock Request'
+    _inherit = 'gt.cw.request'
+
+    line_ids = fields.One2many('gt.cw.control.line', 'opening_id', readonly=True)
+    stock_snapshot = fields.Char(readonly=True)
+    _activation_unique = models.Index('(config_id) WHERE state = \'posted\'')
+
+    def action_prepare(self):
+        self._authorize()
+        self._lock()
+        if self.state != 'draft' or self.line_ids or self.config_id.state != 'pending':
+            raise ValidationError(_('Prepare one fresh draft opening for a pending configuration.'))
+        stock, snapshot = self.env['gt.cw.inventory']._snapshot(self.config_id)
+        for (location, lot, package), pieces in stock.items():
+            self.env['gt.cw.control.line']._prepare(dict(opening_id=self.id, config_id=self.config_id.id,
+                company_id=self.company_id.id, product_id=self.product_id.id, location_id=location,
+                lot_id=lot, package_id=package, system_piece_quantity=pieces, counted_piece_quantity=pieces))
+        self._set({'stock_snapshot': snapshot})
+
+    def _validate_lines(self):
+        stock, signature = self.env['gt.cw.inventory']._snapshot(self.config_id)
+        if not self.stock_snapshot or signature != self.stock_snapshot:
+            raise ValidationError(_('Opening stock changed or has not been prepared. Prepare a new opening snapshot.'))
+        if self.config_id.state != 'pending':
+            raise ValidationError(_('Opening requires pending activation.'))
+        found = {l._key(): l.system_piece_quantity for l in self.line_ids}
+        if found != stock or len(found) != len(self.line_ids):
+            raise ValidationError(_('Opening must contain every exact stock identity once.'))
+        self.line_ids._validate_measurements()
+
+    def action_post(self):
+        self._authorize(manager=True)
+        # Activation remains deliberately closed until the complete Phase 4
+        # stock/approval/adjustment/concurrency acceptance suite is verified.
+        raise ValidationError(_('Production activation remains disabled: Phase 4 integration and concurrency acceptance are not yet verified.'))
+
+
+class ControlLine(models.Model):
+    _name = 'gt.cw.control.line'
+    _description = 'Measured Inventory Control Identity'
+    _check_company_auto = True
+
+    opening_id = fields.Many2one('gt.cw.opening', check_company=True, ondelete='restrict')
+    adjustment_id = fields.Many2one('gt.cw.adjustment', check_company=True, ondelete='restrict')
+    company_id = fields.Many2one('res.company', required=True, index=True)
+    config_id = fields.Many2one('gt.cw.config', required=True, check_company=True, ondelete='restrict')
+    product_id = fields.Many2one('product.product', required=True, check_company=True, ondelete='restrict')
+    location_id = fields.Many2one('stock.location', required=True, check_company=True, ondelete='restrict')
+    lot_id = fields.Many2one('stock.lot', check_company=True, ondelete='restrict')
+    package_id = fields.Many2one('stock.package', check_company=True, ondelete='restrict')
+    system_piece_quantity = fields.Float(readonly=True, digits=(24, 9))
+    system_weight_kg = fields.Float(readonly=True, digits=(24, 9))
+    counted_piece_quantity = fields.Float(digits=(24, 9))
+    measured_actual_weight = fields.Float(digits=(24, 9))
+    weight_uom_id = fields.Many2one('uom.uom', required=True, default=lambda self: self.env.ref('uom.product_uom_kgm'))
+    measured_weight_kg = fields.Float(readonly=True, digits=(24, 9))
+    measured_by_id = fields.Many2one('res.users', readonly=True)
+    measured_at = fields.Datetime(readonly=True)
+    measurement_note = fields.Text()
+    piece_difference = fields.Float(compute='_differences', digits=(24, 9))
+    weight_difference_kg = fields.Float(compute='_differences', digits=(24, 9))
+    source_balance_id = fields.Many2one('gt.cw.balance', check_company=True, readonly=True, ondelete='restrict')
+    ledger_id = fields.Many2one('gt.cw.ledger', check_company=True, readonly=True, ondelete='restrict')
+    stock_move_id = fields.Many2one('stock.move', check_company=True, readonly=True, ondelete='restrict')
+
+    _one_parent = models.Constraint('CHECK((opening_id IS NOT NULL)::int + (adjustment_id IS NOT NULL)::int = 1)', 'Exactly one inventory request is required.')
+    _opening_identity = models.Constraint('UNIQUE NULLS NOT DISTINCT(opening_id, location_id, lot_id, package_id, adjustment_id)', 'Duplicate inventory control identity.')
+
+    @api.depends('counted_piece_quantity', 'system_piece_quantity', 'measured_weight_kg', 'system_weight_kg')
+    def _differences(self):
+        for line in self:
+            line.piece_difference = line.counted_piece_quantity - line.system_piece_quantity
+            line.weight_difference_kg = float(canonical(line.measured_weight_kg) - canonical(line.system_weight_kg))
+
+    def _parent(self):
+        self.ensure_one()
+        return self.opening_id or self.adjustment_id
+
+    def _key(self):
+        self.ensure_one()
+        return (self.location_id.id, self.lot_id.id or False, self.package_id.id or False)
+
+    def _proposal(self):
+        return [[l.id, l._key(), l.system_piece_quantity, l.system_weight_kg, l.counted_piece_quantity,
+                 l.measured_actual_weight, l.weight_uom_id.id, l.measured_weight_kg,
+                 l.measured_by_id.id, str(l.measured_at), l.measurement_note] for l in self.sorted('id')]
+
+    @api.model
+    def _prepare(self, values):
+        return super(ControlLine, self).create(values)
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        raise AccessError(_('Use stock discovery to prepare authoritative inventory lines.'))
+
+    def write(self, values):
+        if set(values) - {'counted_piece_quantity', 'measured_actual_weight', 'weight_uom_id', 'measurement_note'}:
+            raise AccessError(_('Stock identity, system quantities and measurement audit fields are server controlled.'))
+        for line in self:
+            parent = line._parent()
+            parent._authorize()
+            if parent.state != 'draft':
+                raise ValidationError(_('Only draft physical measurements may be edited.'))
+            if line.opening_id and 'counted_piece_quantity' in values:
+                raise AccessError(_('Opening pieces come exclusively from standard Odoo stock.'))
+            if 'counted_piece_quantity' in values:
+                self.env['gt.cw.weight']._check_pieces(values['counted_piece_quantity'])
+            if 'measured_actual_weight' in values:
+                number(values['measured_actual_weight'], zero=True)
+            if 'weight_uom_id' in values and 'measured_actual_weight' not in values:
+                raise ValidationError(_('Re-enter actual weight when changing its original unit.'))
+        result = super().write(values)
+        if {'measured_actual_weight', 'weight_uom_id'} & values.keys():
+            for line in self:
+                kg = self.env['gt.cw.weight']._to_kg(line.measured_actual_weight, line.weight_uom_id, zero=True)
+                super(ControlLine, line).write({'measured_weight_kg': kg, 'measured_by_id': self.env.uid,
+                                               'measured_at': fields.Datetime.now()})
+        return result
+
+    def unlink(self):
+        raise AccessError(_('Inventory snapshot lines are retained as evidence.'))
+
+    def _validate_measurements(self):
+        for line in self:
+            self.env['gt.cw.inventory']._identity(line.config_id, line.location_id, line.lot_id, line.package_id)
+            pieces = self.env['gt.cw.weight']._check_pieces(line.counted_piece_quantity)
+            kg = self.env['gt.cw.weight']._to_kg(line.measured_actual_weight, line.weight_uom_id, zero=True)
+            if not line.measured_at or not line.measured_by_id or bool(pieces) != bool(kg):
+                raise ValidationError(_('Independently measure each identity: positive pieces need positive weight; zero pieces need zero weight.'))
+            if line.product_id.tracking == 'serial' and pieces not in (0, 1):
+                raise ValidationError(_('A serial count must be zero or one.'))
+            if canonical(kg) != canonical(line.measured_weight_kg):
+                raise ValidationError(_('Canonical measured weight does not match the original measurement.'))
+
+
+class Adjustment(models.Model):
+    _name = 'gt.cw.adjustment'
+    _description = 'Physical Inventory Adjustment Request'
+    _inherit = 'gt.cw.request'
+
+    adjustment_type = fields.Selection([('dual', 'Dual Quantity Adjustment'), ('weight', 'Weight-Only Correction'),
+                                       ('compensating', 'Compensating Correction')], default='weight', required=True)
+    line_ids = fields.One2many('gt.cw.control.line', 'adjustment_id', readonly=True)
+    reversal_of_id = fields.Many2one('gt.cw.adjustment', check_company=True, ondelete='restrict')
+
+    def action_prepare(self):
+        self._authorize()
+        self._lock()
+        if self.state != 'draft' or self.line_ids or self.config_id.state != 'active':
+            raise ValidationError(_('Prepare a fresh draft correction for an active configuration.'))
+        service = self.env['gt.cw.inventory']
+        stock = service._discover(self.config_id)
+        history = service._history(self.config_id)
+        balances = self.env['gt.cw.balance'].search([
+            ('company_id', '=', self.company_id.id), ('product_id', '=', self.product_id.id)])
+        by_key = {(b.location_id.id, b.lot_id.id or False, b.package_id.id or False): b for b in balances}
+        for key in set(stock) | set(by_key) | set(history):
+            pieces, weight = stock.get(key, 0), by_key.get(key, self.env['gt.cw.balance']).weight_kg
+            hp, hw = history.get(key, (0, canonical(0)))
+            if hp != pieces or hw != canonical(weight) or bool(pieces) != bool(weight):
+                raise ValidationError(_('System integrity discrepancy: investigate stock, balance and ledger before a physical correction.'))
+        for key in sorted(stock):
+            balance = by_key[key]
+            self.env['gt.cw.control.line']._prepare(dict(adjustment_id=self.id, config_id=self.config_id.id,
+                company_id=self.company_id.id, product_id=self.product_id.id, location_id=key[0], lot_id=key[1],
+                package_id=key[2], system_piece_quantity=stock[key], counted_piece_quantity=stock[key],
+                system_weight_kg=balance.weight_kg, source_balance_id=balance.id))
+
+    def _validate_lines(self):
+        if not self.line_ids or self.config_id.state != 'active':
+            raise ValidationError(_('An active configuration and prepared measured identities are required.'))
+        self.line_ids._validate_measurements()
+        stock = self.env['gt.cw.inventory']._discover(self.config_id)
+        history = self.env['gt.cw.inventory']._history(self.config_id)
+        for line in self.line_ids:
+            if (stock.get(line._key(), 0) != line.system_piece_quantity
+                    or canonical(line.source_balance_id.weight_kg) != canonical(line.system_weight_kg)
+                    or history.get(line._key(), (0, canonical(0))) != (line.system_piece_quantity, canonical(line.system_weight_kg))):
+                raise ValidationError(_('Inventory snapshot changed or system history is inconsistent.'))
+            if self.adjustment_type != 'dual' and line.piece_difference:
+                raise ValidationError(_('Weight-only corrections preserve standard pieces.'))
+
+    def action_post(self):
+        self._authorize(manager=True)
+        # No generic quant bypass is exposed while the exact standard inventory
+        # move integration contract is still under development.
+        raise ValidationError(_('Adjustment posting remains disabled pending verified atomic standard inventory integration.'))
+
+
+class ControlLedger(models.Model):
+    _inherit = 'gt.cw.ledger'
+
+    control_line_id = fields.Many2one('gt.cw.control.line', check_company=True, ondelete='restrict', index=True)
+    signed_piece_delta = fields.Float(digits=(24, 9))
+    signed_weight_delta_kg = fields.Float(digits=(24, 9))
+
+
+class Reconciliation(models.Model):
+    _name = 'gt.cw.reconciliation'
+    _description = 'Stock Integrity Investigation'
+    _inherit = ['mail.thread', 'mail.activity.mixin']
+    _check_company_auto = True
+
+    name = fields.Char(default='Stock Reconciliation', required=True)
+    company_id = fields.Many2one('res.company', required=True, default=lambda self: self.env.company)
+    config_id = fields.Many2one('gt.cw.config', required=True, check_company=True,
+                               domain="[('company_id', '=', company_id)]")
+    product_id = fields.Many2one(related='config_id.product_id')
+    line_ids = fields.One2many('gt.cw.reconciliation.line', 'reconciliation_id', readonly=True)
+    checked_at = fields.Datetime(readonly=True)
+    checked_by_id = fields.Many2one('res.users', readonly=True)
+    snapshot_identifier = fields.Char(readonly=True)
+    notes = fields.Text()
+
+    def action_check(self):
+        self.ensure_one()
+        self.check_access('write')
+        if (not self.env.user.has_group('gt_catch_weight_inventory.group_cw_supervisor')
+                or self.company_id not in self.env.companies or self.config_id.company_id != self.company_id):
+            raise AccessError(_('Reconciliation requires a supervisor authorized for the selected company.'))
+        service = self.env['gt.cw.inventory']
+        service._lock(self.config_id)
+        # Preserve each investigation snapshot; do not overwrite old observations.
+        if self.checked_at:
+            raise ValidationError(_('Create a fresh investigation to repeat reconciliation.'))
+        domain = [('company_id', '=', self.company_id.id), ('product_id', '=', self.product_id.id)]
+        quants = self.env['stock.quant'].search(domain + [('location_id.usage', 'in', ['internal', 'transit'])])
+        balances = self.env['gt.cw.balance'].search(domain)
+        stock, by_key, unsupported, negative = {}, {}, set(), set()
+        for q in quants:
+            key = (q.location_id.id, q.lot_id.id or False, q.package_id.id or False)
+            stock[key] = stock.get(key, 0) + q.quantity
+            if q.quantity < 0:
+                negative.add(key)
+            try:
+                service._identity(self.config_id, q.location_id, q.lot_id, q.package_id)
+                self.env['gt.cw.weight']._check_pieces(max(0, q.quantity))
+            except ValidationError:
+                unsupported.add(key)
+            if q.owner_id and q.quantity:
+                unsupported.add(key)
+        duplicates = set()
+        for b in balances:
+            key = (b.location_id.id, b.lot_id.id or False, b.package_id.id or False)
+            if key in by_key:
+                duplicates.add(key)
+            by_key[key] = by_key.get(key, 0) + b.weight_kg
+        history = service._history(self.config_id)
+        for key in sorted(set(stock) | set(by_key) | set(history)):
+            pieces, weight = stock.get(key, 0), by_key.get(key, 0)
+            hp, hw = history.get(key, (0, canonical(0)))
+            status = ('unsupported' if key in unsupported or key in duplicates else
+                      'negative' if key in negative else
+                      'missing_weight' if pieces > 0 and not weight else
+                      'missing_stock' if weight > 0 and not pieces else
+                      'piece_mismatch' if pieces != hp else
+                      'weight_mismatch' if canonical(weight) != hw else 'balanced')
+            self.env['gt.cw.reconciliation.line']._prepare({'reconciliation_id': self.id,
+                'company_id': self.company_id.id, 'product_id': self.product_id.id, 'location_id': key[0],
+                'lot_id': key[1], 'package_id': key[2], 'standard_piece_quantity': pieces,
+                'balance_weight_kg': weight, 'ledger_piece_quantity': hp, 'ledger_weight_kg': float(hw),
+                'system_status': status})
+        super(Reconciliation, self).write({'checked_at': fields.Datetime.now(), 'checked_by_id': self.env.uid,
+            'snapshot_identifier': digest([stock, by_key, history] if False else
+                                         [str(stock), str(by_key), str(history)])})
+        return True
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        if any(set(v) - {'name', 'company_id', 'config_id', 'notes'} for v in vals_list):
+            raise AccessError(_('Reconciliation evidence is server controlled.'))
+        records = super().create(vals_list)
+        if (not self.env.user.has_group('gt_catch_weight_inventory.group_cw_supervisor')
+                or any(r.company_id not in self.env.companies or r.company_id != r.config_id.company_id for r in records)):
+            raise AccessError(_('An authorized company supervisor is required.'))
+        return records
+
+    def write(self, vals):
+        if set(vals) - {'notes'}:
+            raise AccessError(_('Reconciliation identity and observed evidence are immutable.'))
+        return super().write(vals)
+
+    def unlink(self):
+        raise AccessError(_('Reconciliation evidence is retained.'))
+
+
+class ReconciliationLine(models.Model):
+    _name = 'gt.cw.reconciliation.line'
+    _description = 'Immutable System Reconciliation Evidence'
+    _check_company_auto = True
+
+    reconciliation_id = fields.Many2one('gt.cw.reconciliation', required=True, check_company=True, ondelete='restrict')
+    company_id = fields.Many2one('res.company', required=True)
+    product_id = fields.Many2one('product.product', required=True, check_company=True)
+    location_id = fields.Many2one('stock.location', required=True, check_company=True)
+    lot_id = fields.Many2one('stock.lot', check_company=True)
+    package_id = fields.Many2one('stock.package', check_company=True)
+    standard_piece_quantity = fields.Float(digits=(24, 9))
+    balance_weight_kg = fields.Float(digits=(24, 9))
+    ledger_piece_quantity = fields.Float(digits=(24, 9))
+    ledger_weight_kg = fields.Float(digits=(24, 9))
+    system_status = fields.Selection([('balanced', 'System Balanced'), ('missing_weight', 'Missing Weight Balance'),
+        ('missing_stock', 'Missing Standard Stock'), ('piece_mismatch', 'Piece History Mismatch'),
+        ('weight_mismatch', 'Weight Ledger Mismatch'), ('negative', 'Negative Stock Detected'),
+        ('unsupported', 'Unsupported or Duplicate Stock Identity')], required=True)
+    physical_status = fields.Selection([('pending', 'Physical Count Pending')], default='pending', required=True)
+
+    @api.model
+    def _prepare(self, values):
+        return super(ReconciliationLine, self).create(values)
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        raise AccessError(_('Use the reconciliation action to capture system evidence.'))
+
+    def write(self, vals):
+        raise AccessError(_('Observed reconciliation evidence is immutable.'))
+
+    def unlink(self):
+        raise AccessError(_('Observed reconciliation evidence is immutable.'))

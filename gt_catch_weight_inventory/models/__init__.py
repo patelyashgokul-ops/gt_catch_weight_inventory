@@ -5,3 +5,5 @@ from . import product
 
 from . import stock_engine
 from . import stock_identity
+from . import inventory_control
+from . import inventory_fence

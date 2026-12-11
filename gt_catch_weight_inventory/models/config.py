@@ -106,8 +106,8 @@ class CatchWeightConfig(models.Model):
         for record in self:
             if (record.state == 'archived') == record.active:
                 raise ValidationError(_("Archived configurations must be inactive; draft and pending configurations must remain enabled."))
-            if record.state == 'active' or record.activation_date:
-                raise ValidationError(_("Operational activation is unavailable until measured openings and reconciliation are implemented."))
+            # Public create/write still deny operational activation. Private
+            # inventory validation must also validate an already-active config.
             product = record.product_id
             if not product.is_storable or product.type != 'consu':
                 raise ValidationError(_("Catch-weight products must be inventory-tracked goods."))

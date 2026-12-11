@@ -1,6 +1,6 @@
 {
     'name': 'Catch-Weight Inventory',
-    'version': '20.0.3.0.0',
+    'version': '20.0.4.0.0',
     'author': 'Golok Technology',
     'maintainer': 'Golok Technology',
     'support': 'patelyash.gokul@gmail.com',
@@ -17,7 +17,7 @@ reconciliation and exception workflows. Transparent push routes and transit rema
 Standard Odoo remains authoritative for pieces, reservations and valuation.''',
     'depends': ['stock', 'mail'],
     'data': ['security/cw_security.xml', 'security/ir.access.csv',
-             'views/cw_views.xml', 'views/product_views.xml', 'views/stock_views.xml'],
+             'views/cw_views.xml', 'views/product_views.xml', 'views/stock_views.xml', 'views/inventory_control_views.xml'],
     'installable': True,
     'application': True,
     'auto_install': False,

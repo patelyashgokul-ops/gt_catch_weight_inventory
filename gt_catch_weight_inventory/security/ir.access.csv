@@ -21,3 +21,28 @@ access_cw_audit_stock_package,cw.audit.stock.package,stock.package,group_cw_audi
 access_cw_audit_stock_picking,cw.audit.stock.picking,stock.picking,group_cw_auditor,r,
 access_cw_audit_stock_move,cw.audit.stock.move,stock.move,group_cw_auditor,r,
 access_cw_audit_stock_move_line,cw.audit.stock.move.line,stock.move.line,group_cw_auditor,r,
+access_cw_opening_operator,access_cw_opening_operator,gt.cw.opening,group_cw_operator,cru,
+access_cw_opening_supervisor,access_cw_opening_supervisor,gt.cw.opening,group_cw_supervisor,cru,
+access_cw_opening_manager,access_cw_opening_manager,gt.cw.opening,group_cw_manager,cru,
+access_cw_opening_auditor,access_cw_opening_auditor,gt.cw.opening,group_cw_auditor,r,
+rule_cw_opening_company,rule_cw_opening_company,gt.cw.opening,,crud,"[('company_id', 'in', company_ids)]"
+access_cw_adjustment_operator,access_cw_adjustment_operator,gt.cw.adjustment,group_cw_operator,cru,
+access_cw_adjustment_supervisor,access_cw_adjustment_supervisor,gt.cw.adjustment,group_cw_supervisor,cru,
+access_cw_adjustment_manager,access_cw_adjustment_manager,gt.cw.adjustment,group_cw_manager,cru,
+access_cw_adjustment_auditor,access_cw_adjustment_auditor,gt.cw.adjustment,group_cw_auditor,r,
+rule_cw_adjustment_company,rule_cw_adjustment_company,gt.cw.adjustment,,crud,"[('company_id', 'in', company_ids)]"
+access_cw_control_line_operator,access_cw_control_line_operator,gt.cw.control.line,group_cw_operator,cru,
+access_cw_control_line_supervisor,access_cw_control_line_supervisor,gt.cw.control.line,group_cw_supervisor,cru,
+access_cw_control_line_manager,access_cw_control_line_manager,gt.cw.control.line,group_cw_manager,cru,
+access_cw_control_line_auditor,access_cw_control_line_auditor,gt.cw.control.line,group_cw_auditor,r,
+rule_cw_control_line_company,rule_cw_control_line_company,gt.cw.control.line,,crud,"[('company_id', 'in', company_ids)]"
+access_cw_reconciliation_operator,access_cw_reconciliation_operator,gt.cw.reconciliation,group_cw_operator,r,
+access_cw_reconciliation_supervisor,access_cw_reconciliation_supervisor,gt.cw.reconciliation,group_cw_supervisor,cru,
+access_cw_reconciliation_manager,access_cw_reconciliation_manager,gt.cw.reconciliation,group_cw_manager,cru,
+access_cw_reconciliation_auditor,access_cw_reconciliation_auditor,gt.cw.reconciliation,group_cw_auditor,r,
+rule_cw_reconciliation_company,rule_cw_reconciliation_company,gt.cw.reconciliation,,crud,"[('company_id', 'in', company_ids)]"
+access_cw_reconciliation_line_operator,access_cw_reconciliation_line_operator,gt.cw.reconciliation.line,group_cw_operator,r,
+access_cw_reconciliation_line_supervisor,access_cw_reconciliation_line_supervisor,gt.cw.reconciliation.line,group_cw_supervisor,cru,
+access_cw_reconciliation_line_manager,access_cw_reconciliation_line_manager,gt.cw.reconciliation.line,group_cw_manager,cru,
+access_cw_reconciliation_line_auditor,access_cw_reconciliation_line_auditor,gt.cw.reconciliation.line,group_cw_auditor,r,
+rule_cw_reconciliation_line_company,rule_cw_reconciliation_line_company,gt.cw.reconciliation.line,,crud,"[('company_id', 'in', company_ids)]"
