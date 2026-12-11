@@ -251,22 +251,30 @@ class Dashboard(models.AbstractModel):
         # Model read rules enforce related-record access inside every aggregate.
         # Do not rescan the same ledger once per related dimension here.
         # Aggregate in PostgreSQL under ORM ACLs/rules, never fetch complete history.
-        grouped = ledger._read_group(domain, ['transaction_type'],
+        grouped = ledger._read_group(domain,
+            ['transaction_type', 'report_variance_direction', 'report_has_exception', 'report_out_of_tolerance'],
             ['report_movement_pieces:sum', 'report_movement_kg:sum', 'signed_weight_delta_kg:sum',
-             'report_net_kg:sum', 'report_net_pieces:sum', '__count'])
-        movements = {kind: dict(pieces=pieces, weight_kg=kg, correction_kg=delta, net_kg=net,
-                                net_pieces=net_pieces, count=count)
-                     for kind, pieces, kg, delta, net, net_pieces, count in grouped}
-        variance_domain = domain + [('transaction_type', 'in', COMPARABLE)]
-        expected, actual = ledger._read_group(variance_domain, [], ['expected_weight_kg:sum', 'weight_kg:sum'])[0]
-        negative = ledger._read_group(variance_domain + [('variance_weight_kg', '<', 0)], [],
-                                      ['variance_weight_kg:sum', '__count'])[0]
-        positive = ledger._read_group(variance_domain + [('variance_weight_kg', '>', 0)], [],
-                                      ['variance_weight_kg:sum', '__count'])[0]
-        approved_exceptions = ledger.search_count(variance_domain + [('exception_id', '!=', False)])
-        out_of_tolerance = ledger.search_count(variance_domain + ['|',
-            ('exception_id.exception_types', 'ilike', 'below_minimum'),
-            ('exception_id.exception_types', 'ilike', 'above_maximum')])
+             'report_net_kg:sum', 'report_net_pieces:sum', 'report_expected_kg:sum',
+             'report_absolute_variance_kg:sum', '__count'])
+        movements = {}
+        expected = actual = absolute = 0
+        underweight = overweight = approved_exceptions = out_of_tolerance = 0
+        # At most 12 aggregate buckets per transaction type; independent of the
+        # ledger length. One secured scan supplies movement and variance KPIs.
+        for kind, direction, has_exception, outside, pieces, kg, delta, net, net_pieces, exp, abs_kg, count in grouped:
+            bucket = movements.setdefault(kind, dict(pieces=0, weight_kg=0, correction_kg=0,
+                                                     net_kg=0, net_pieces=0, count=0))
+            for key, value in [('pieces', pieces), ('weight_kg', kg), ('correction_kg', delta),
+                               ('net_kg', net), ('net_pieces', net_pieces), ('count', count)]:
+                bucket[key] += value
+            if kind in COMPARABLE:
+                expected += exp
+                actual += kg
+                absolute += abs_kg
+                underweight += count if direction == 'negative' else 0
+                overweight += count if direction == 'positive' else 0
+                approved_exceptions += count if has_exception else 0
+                out_of_tolerance += count if outside else 0
         work = [('company_id', '=', f['company_id'])]
         if f.get('product_id'):
             work.append(('product_id', '=', f['product_id']))
@@ -343,8 +351,8 @@ class Dashboard(models.AbstractModel):
             pending_openings=self.env['gt.cw.opening'].search_count(opening_domain), stale_approvals=stale_approvals,
             review_states=review_states, recent_decisions=activity(decisions), recent_approvals=activity(approvals),
             movements=movements, variance=dict(expected_kg=expected, actual_kg=actual, net_kg=actual-expected,
-                absolute_kg=positive[0]-negative[0], percent=(actual-expected)/expected*100 if expected else None,
-                underweight=negative[1], overweight=positive[1], approved_exceptions=approved_exceptions,
+                absolute_kg=absolute, percent=(actual-expected)/expected*100 if expected else None,
+                underweight=underweight, overweight=overweight, approved_exceptions=approved_exceptions,
                 out_of_tolerance=out_of_tolerance), distribution=distribution,
             rows=rows[:100], row_count=len(rows), actions=actions,
             recent=[dict(id=e.id, reference=e.source_reference or e.transaction_uid, product=e.product_id.display_name,
@@ -491,6 +499,10 @@ class LedgerReporting(models.Model):
     report_absolute_variance_kg = fields.Float('Absolute Variance (KG)', compute='_report_metrics', store=True, digits=(24, 9))
     report_movement_kg = fields.Float('Movement Volume (KG)', compute='_report_metrics', store=True, digits=(24, 9),
         help='One measured stock movement, once. Opening and inventory correction totals are excluded.')
+    report_variance_direction = fields.Selection([('negative', 'Underweight'), ('zero', 'No Difference'),
+        ('positive', 'Overweight')], compute='_report_flags', store=True)
+    report_has_exception = fields.Boolean(compute='_report_flags', store=True)
+    report_out_of_tolerance = fields.Boolean(compute='_report_flags', store=True)
     report_variance_percent = fields.Float('Variance (%)', compute='_report_percent', aggregator=False)
     report_category_id = fields.Many2one(related='product_id.categ_id', store=True, string='Product Category')
     report_warehouse_id = fields.Many2one(related='location_id.warehouse_id', store=True, string='Source Warehouse')
@@ -502,6 +514,15 @@ class LedgerReporting(models.Model):
     report_complete_return = fields.Boolean('Complete Original Event Returned', compute='_return_report', compute_sudo=False)
     report_return_difference_kg = fields.Float('Complete Return Difference (KG)', compute='_return_report',
         compute_sudo=False, aggregator=False, help='Applicable only when Complete Original Event Returned is checked. Partial item weights are unknown.')
+
+    @api.depends('variance_weight_kg', 'exception_id', 'exception_id.exception_types')
+    def _report_flags(self):
+        for event in self:
+            event.report_variance_direction = ('negative' if event.variance_weight_kg < 0 else
+                                                'positive' if event.variance_weight_kg > 0 else 'zero')
+            event.report_has_exception = bool(event.exception_id)
+            types = event.exception_id.exception_types or ''
+            event.report_out_of_tolerance = 'below_minimum' in types or 'above_maximum' in types
 
     @api.depends('original_ledger_id', 'cumulative_returned_pieces', 'cumulative_returned_weight_kg')
     def _return_report(self):
