@@ -4,11 +4,17 @@ The core harness creates a separate temporary Chrome profile with --headless.
 It does not attach to any existing browser or use the interactive desktop.
 """
 from unittest.mock import patch
+from pathlib import Path
+from threading import RLock
+import json
+import time
 
 import psutil
 
 from odoo.tests import tagged
 from odoo.tests.common import ChromeBrowser, HttpCase
+from odoo.http.session import SessionStore
+from odoo.addons.base.models import ir_http as base_ir_http
 
 from .common import CatchWeightCase
 from .test_inventory_execution import TestInventoryExecution
@@ -38,6 +44,39 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
         original = ChromeBrowser._wait_code_ok
         completed = False
         owned_processes = []
+        session_io_lock = RLock()
+        native_save, native_get = SessionStore.save, SessionStore.get
+        native_check = base_ir_http.check
+
+        def observed_session_check(session, request_or_env):
+            try:
+                return native_check(session, request_or_env)
+            except Exception as exc:
+                self._logger.warning('Headless native session validation failed: %s: %s', type(exc).__name__, str(exc))
+                raise
+
+        def verified_session_save(store, session):
+            # Core's Windows filesystem writer suppresses replace errors. Keep
+            # its real JSON/session/token semantics, but serialize test HTTP
+            # readers/writers and require the session to reach the disk.
+            expected = json.loads(json.dumps(dict(session)))
+            with session_io_lock:
+                for attempt in range(20):
+                    native_save(store, session)
+                    try:
+                        actual = json.loads(Path(store.get_session_path(session.sid)).read_text(encoding='utf-8'))
+                    except (OSError, ValueError):
+                        actual = None
+                    if actual == expected:
+                        if attempt:
+                            self._logger.warning('Headless test session persistence required %s Windows I/O retries', attempt)
+                        return
+                    time.sleep(.05)
+                raise AssertionError('Native filesystem session was not persisted; authentication is not bypassed')
+
+        def locked_session_get(store, *args, **kwargs):
+            with session_io_lock:
+                return native_get(store, *args, **kwargs)
 
         def capture(browser, *args, **kwargs):
             nonlocal completed
@@ -56,7 +95,10 @@ class TestReportingBrowser(CatchWeightCase, HttpCase):
         # Core success screenshots are optional; explicitly retain actual evidence.
         try:
             with patch.object(ChromeBrowser, '_wait_code_ok', capture), \
-                    patch('odoo.tests.common.CHECK_BROWSER_ITERATIONS', 600):
+                    patch('odoo.tests.common.CHECK_BROWSER_ITERATIONS', 600), \
+                    patch.object(SessionStore, 'save', verified_session_save), \
+                    patch.object(SessionStore, 'get', locked_session_get), \
+                    patch.object(base_ir_http, 'check', observed_session_check):
                 if path is None:
                     action_id = action if isinstance(action, int) else self.env.ref(action).id
                     path = '/odoo/action-%s' % action_id
